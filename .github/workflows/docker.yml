@@ -13,10 +13,18 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
 
+# Every job names its image. `ubuntu-latest` is a label that moves: this
+# workflow's last green run (2026-11-02) had it as ubuntu-24.04, with Docker
+# 28.0.4. On 2026-12-16 it was ubuntu-26.04, with Docker 29.4.2, and there
+# "Set up Docker Buildx" failed four times out of four pulling
+# moby/buildkit:buildx-stable-1 from Docker Hub: three with "429 Too Many
+# Requests" from https://auth.docker.io/token, one with "authentication required
+# - incorrect username or password". Nothing was built. Moving to a newer image
+# is a change to make on purpose, once the builder starts on it.
 jobs:
   build-and-push:
     name: Build and Push Docker Images
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
@@ -93,7 +101,7 @@ jobs:
 
   build-compose:
     name: Test Docker Compose
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: build-and-push
     
     steps:
@@ -139,7 +147,7 @@ jobs:
 
   scan-security:
     name: Security Scan Docker Images
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: build-and-push
     if: github.event_name != 'pull_request'
 
@@ -221,7 +229,7 @@ jobs:
 
   publish-manifest:
     name: Create Multi-arch Manifest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: build-and-push
     if: startsWith(github.ref, 'refs/tags/v')
     
