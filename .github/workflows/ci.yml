@@ -6,10 +6,17 @@ on:
   pull_request:
     branches: [ main, develop ]
 
+# Every job names its image. `ubuntu-latest` is a label that moves: main's last
+# green run (2026-11-02) had it as ubuntu-24.04, and by 2026-12-16 it was
+# ubuntu-26.04, where actions/setup-python answers "The version '3.9' with
+# architecture 'x64' was not found for Ubuntu 26.04". That failed the 3.9 test
+# job in its setup step and the matrix cancelled the other four, so no test ran.
+# Moving to a newer image is a change to make on purpose, together with the
+# Python versions below it can still set up.
 jobs:
   test:
     name: Test on Python ${{ matrix.python-version }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       matrix:
         python-version: ['3.8', '3.9', '3.10', '3.11', '3.12']
@@ -58,7 +65,7 @@ jobs:
 
   lint:
     name: Code Quality Checks
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     
     steps:
     - uses: actions/checkout@v4
@@ -124,7 +131,7 @@ jobs:
 
   security:
     name: Security Scanning
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     
     steps:
     - uses: actions/checkout@v4
@@ -170,7 +177,7 @@ jobs:
 
   build:
     name: Build Package
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: [test, lint]
     
     steps:
