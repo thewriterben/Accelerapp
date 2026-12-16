@@ -2,12 +2,14 @@
 Command-line interface for Accelerapp.
 """
 
+import json
 from pathlib import Path
 
 import click
 
 from . import __version__
 from .core import AccelerappCore
+from .firmware.build_plan import BuildPlanRefused, display_lines, flash_command, plan_build
 
 
 @click.group()
@@ -155,6 +157,48 @@ def info():
     click.echo("  • ESP32")
     click.echo("\nFor more information, visit:")
     click.echo("  https://github.com/thewriterben/Accelerapp")
+
+
+@main.command("firmware-plan")
+@click.argument("manifest", type=click.Path(exists=True, dir_okay=False))
+@click.option("--board-id", required=True, help="Arduino board id: vendor:architecture:board")
+@click.option("--work-folder", required=True, help="Folder every path in the plan is under")
+def firmware_plan(manifest, board_id, work_folder):
+    """
+    Print the build plan for a project manifest, as JSON. Runs nothing.
+
+    MANIFEST: Path to a project manifest (OpenBuildCore schema version 1)
+    """
+    try:
+        document = json.loads(Path(manifest).read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise click.ClickException(f"{manifest} is not JSON: {error}")
+    if not isinstance(document, dict):
+        raise click.ClickException(f"{manifest} is not a project manifest")
+    try:
+        plan = plan_build(document.get("firmware"), board_id, work_folder, document.get("id"))
+    except BuildPlanRefused as refused:
+        raise click.ClickException(f"refused: {refused}")
+    click.echo(json.dumps(plan.as_dict(), indent=2))
+
+
+@main.command("flash-command")
+@click.option("--board-id", required=True, help="Arduino board id: vendor:architecture:board")
+@click.option("--port", required=True, help="Serial port, COM followed by a number")
+@click.option("--binary-path", required=True, help="The plan's output_folder")
+@click.option("--work-folder", required=True, help="The work folder the plan was made for")
+@click.option("--project-id", required=True, help="The manifest's id")
+def flash_command_lines(board_id, port, binary_path, work_folder, project_id):
+    """
+    Print the upload command, one quoted argument per line. Runs nothing.
+    """
+    try:
+        arguments = flash_command(board_id, port, binary_path, work_folder, project_id)
+        lines = display_lines(arguments)
+    except BuildPlanRefused as refused:
+        raise click.ClickException(f"refused: {refused}")
+    for line in lines:
+        click.echo(line)
 
 
 if __name__ == "__main__":

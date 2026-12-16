@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Firmware build plan
+
+- `accelerapp.firmware.build_plan`: plans an `arduino-cli` build from a project
+  manifest's `firmware` block and never runs one. It returns the configuration
+  file's text, the compile call as a list of arguments and the pinned core and
+  libraries, and it returns the flash command for display only. Every path is
+  under a work folder on drive A.
+- Commands `accelerapp firmware-plan` and `accelerapp flash-command`.
+- `docs/FIRMWARE_BUILD_PLAN.md`: the rules, the decisions, and what a real
+  build still needs.
+
 ### Added - Phase 6: Optimization – Performance, Cost, and Documentation
 
 #### Performance Optimization (2 new modules)
