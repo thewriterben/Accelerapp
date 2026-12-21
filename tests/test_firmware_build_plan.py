@@ -2,8 +2,9 @@
 Tests for the firmware build plan (``accelerapp.firmware.build_plan``).
 
 Every board id, core, library, version and sketch name in this file is made
-up for the tests ("examplevendor", "Example Sensor Library", ...). None is a
-real Arduino core, library or board, and none should be copied into a manifest.
+up for the tests ("examplevendor", "Example Sensor Library", ...), except those
+of the ESP32 core, which the package index and the bus scan sketch need. None of
+the made-up ones is real, and none should be copied into a manifest.
 
 The refusal tests assert on ``BuildPlanRefused.field``, not only on the
 refusal: the module checks most values twice (once by its own rule, once by
@@ -15,6 +16,7 @@ import ast
 import dataclasses
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -29,10 +31,11 @@ from accelerapp.firmware.build_plan import (
     display_lines,
     flash_command,
     plan_build,
+    plan_bus_scan,
 )
 
 # Made-up values; see the module docstring.
-WORK = "A:\\studio work\\firmware"
+WORK = "A:\\studio-work\\firmware"
 PROJECT = "example-project"
 CORE = "examplevendor:examplearch"
 BOARD = CORE + ":exampleboard"
@@ -110,7 +113,7 @@ class TestPlan:
             WORK + "\\projects\\" + PROJECT + "\\build",
             "--output-dir",
             OUT,
-            WORK + "\\projects\\" + PROJECT + "\\source\\example-sketch\\example-sketch.ino",
+            WORK + "\\projects\\" + PROJECT + "\\copy\\example-sketch\\example-sketch.ino",
         )
         assert plan.output_folder == OUT
         assert plan.config_path == CONFIG
@@ -165,9 +168,13 @@ class TestPlan:
             "compile_arguments",
             "config_path",
             "config_text",
+            "copy_folder",
+            "environment",
+            "index_address",
             "output_folder",
             "pins",
             "project_id",
+            "source_folder",
             "work_folder",
         ]
 
@@ -187,7 +194,7 @@ class TestPlan:
     def test_sketch_names_that_are_accepted(self, sketch):
         plan = plan_build(firmware(sketch=sketch), BOARD, WORK, PROJECT)
         assert plan.compile_arguments[-1] == (
-            WORK + "\\projects\\" + PROJECT + "\\source\\" + sketch.replace("/", "\\")
+            WORK + "\\projects\\" + PROJECT + "\\copy\\" + sketch.replace("/", "\\")
         )
 
     @pytest.mark.parametrize("version", ["1.2", "1.2.3", "1.2.3.4", "0.0.1", "123456.0"])
@@ -195,6 +202,122 @@ class TestPlan:
         block = firmware(core={"name": CORE, "version": version}, libraries=[library("X", version)])
         plan = plan_build(block, BOARD, WORK, PROJECT)
         assert [pin.version for pin in plan.pins] == [version, version]
+
+
+class TestSourceAndCopy:
+    def test_the_pinned_source_is_named_by_no_call(self):
+        # A core may write into the folder it compiles; the ESP32 core does.
+        plan = plan_build(firmware(), BOARD, WORK, PROJECT)
+        assert plan.source_folder == WORK + "\\projects\\" + PROJECT + "\\source"
+        assert plan.copy_folder == WORK + "\\projects\\" + PROJECT + "\\copy"
+        assert not [text for text in plan.compile_arguments if plan.source_folder in text]
+        assert plan.compile_arguments[-1].startswith(plan.copy_folder + "\\")
+        assert plan.source_folder not in plan.config_text
+
+
+class TestEnvironment:
+    def test_every_variable(self):
+        project = WORK + "\\projects\\" + PROJECT
+        plan = plan_build(firmware(), BOARD, WORK, PROJECT)
+        assert plan.as_dict()["environment"] == {
+            "remove_prefix": "ARDUINO_",
+            "set": {
+                "TEMP": project + "\\tmp",
+                "TMP": project + "\\tmp",
+                "TMPDIR": project + "\\tmp",
+                "HOME": project + "\\home",
+                "USERPROFILE": project + "\\home",
+                "LOCALAPPDATA": project + "\\home\\AppData\\Local",
+                "APPDATA": project + "\\home\\AppData\\Roaming",
+                "SOURCE_DATE_EPOCH": "1577836800",
+            },
+        }
+
+    def test_the_build_time_is_the_start_of_2020(self):
+        when = datetime.fromtimestamp(int(build_plan.FIXED_BUILD_TIME), timezone.utc)
+        assert when.isoformat() == "2020-01-01T00:00:00+00:00"
+
+    def test_no_folder_is_used_for_two_things(self):
+        plan = plan_build(firmware(), BOARD, WORK, PROJECT)
+        config = yaml.safe_load(plan.config_text)
+        environment = dict(plan.environment)
+        folders = [
+            *config["directories"].values(),
+            config["build_cache"]["path"],
+            plan.compile_arguments[7],  # --build-path
+            plan.output_folder,
+            plan.source_folder,
+            plan.copy_folder,
+            environment["TEMP"],
+            environment["USERPROFILE"],
+        ]
+        assert len(set(folders)) == len(folders) == 10
+        for one in folders:
+            assert not [other for other in folders if other.startswith(one + "\\")]
+
+
+class TestPackageIndex:
+    ADDRESS = "https://espressif.github.io/arduino-esp32/package_esp32_index.json"
+
+    def plan(self, core):
+        block = firmware(core={"name": core, "version": "4.0.0"})
+        return plan_build(block, core + ":exampleboard", WORK, PROJECT)
+
+    def test_the_esp32_core(self):
+        plan = self.plan("esp32:esp32")
+        assert plan.index_address == self.ADDRESS
+        config = yaml.safe_load(plan.config_text)
+        assert config["board_manager"]["additional_urls"] == [self.ADDRESS]
+        # It is in the configuration file and in no command.
+        assert not [text for text in plan.compile_arguments if "http" in text]
+
+    @pytest.mark.parametrize("core", [CORE, "esp32:other", "other:esp32"])
+    def test_any_other_core_has_none_and_the_plan_says_so(self, core):
+        plan = self.plan(core)
+        assert plan.as_dict()["index_address"] is None
+        assert yaml.safe_load(plan.config_text)["board_manager"]["additional_urls"] == []
+
+
+class TestBusScanPlan:
+    BOARDS = [
+        "esp32:esp32:adafruit_qtpy_esp32s3_nopsram",
+        "esp32:esp32:adafruit_qtpy_esp32s3_n4r2",
+    ]
+
+    @pytest.mark.parametrize("board", BOARDS)
+    def test_both_boards(self, board):
+        plan = plan_bus_scan(board, WORK)
+        assert plan.pins == (Pin("core", "esp32:esp32", "4.0.0"),)
+        assert plan.board_id == board
+        assert plan.project_id == "bus-scan"
+        assert plan.compile_arguments[-1] == (
+            WORK + "\\projects\\bus-scan\\copy\\bus_scan_qtpy_esp32s3"
+        )
+        assert plan.index_address == TestPackageIndex.ADDRESS
+        assert_accounted_for(plan.compile_arguments, WORK, {board})
+
+    def test_the_sketch_is_in_the_package_under_that_name(self):
+        name = build_plan.BUS_SCAN_SKETCH
+        folder = Path(build_plan.__file__).parent / "test_sketches" / name
+        assert [path.name for path in folder.iterdir()] == [name + ".ino"]
+
+    @pytest.mark.parametrize(
+        "board",
+        ["esp32:esp32:esp32s3", BOARD, "", None, BOARDS[0] + ":CDCOnBoot=default"],
+    )
+    def test_any_other_board(self, board):
+        refused("board_id", plan_bus_scan, board, WORK)
+
+    def test_the_work_folder_is_checked(self):
+        refused("work_folder", plan_bus_scan, self.BOARDS[0], "C:\\work")
+
+    def test_a_project_cannot_take_its_folders(self):
+        refused("project_id", plan_build, firmware(), BOARD, WORK, "bus-scan")
+
+    def test_its_flash_command(self):
+        plan = plan_bus_scan(self.BOARDS[0], WORK)
+        command = flash_command(plan.board_id, PORT, plan.output_folder, WORK, plan.project_id)
+        assert command[-1] == plan.output_folder
 
 
 class TestFlashCommand:
@@ -243,8 +366,8 @@ class TestRefusesWorkFolderOnC:
     @pytest.mark.parametrize(
         "folder",
         [
-            "C:\\studio work\\firmware",
-            "c:\\studio work\\firmware",
+            "C:\\studio-work\\firmware",
+            "c:\\studio-work\\firmware",
             "C:\\Users\\Example\\AppData\\Local\\Temp\\firmware",
             "C:\\x",
         ],
@@ -257,7 +380,7 @@ class TestRefusesWorkFolderOnC:
     @pytest.mark.parametrize("letter", list("BDEFGXYZbdfz"))
     def test_any_drive_but_a(self, letter):
         # Only drive A is accepted: a drive nobody thought of is refused, not let through.
-        folder = letter + ":\\studio work\\firmware"
+        folder = letter + ":\\studio-work\\firmware"
         error = refused("work_folder", plan_build, firmware(), BOARD, folder, PROJECT)
         assert "drive " + letter.upper() + ":" in error.reason
         out = folder + "\\projects\\" + PROJECT + "\\out"
@@ -265,7 +388,7 @@ class TestRefusesWorkFolderOnC:
 
     @pytest.mark.parametrize("letter", ["A", "a"])
     def test_drive_a(self, letter):
-        folder = letter + ":\\studio work\\firmware"
+        folder = letter + ":\\studio-work\\firmware"
         plan = plan_build(firmware(), BOARD, folder, PROJECT)
         assert plan.work_folder == folder
         for argument in plan.compile_arguments:
@@ -278,6 +401,14 @@ class TestRefusesWorkFolderOnC:
 
 class TestRefusesWorkFolderShape:
     """A folder whose drive cannot be read from its text is refused too."""
+
+    @pytest.mark.parametrize(
+        "folder", ["A:\\studio work\\firmware", "A:\\studio\\firm ware", "A:\\studio ", " A:\\x"]
+    )
+    def test_a_space(self, folder):
+        # The ESP32 core's link step failed under such a folder on 2026-12-21.
+        error = refused("work_folder", plan_build, firmware(), BOARD, folder, PROJECT)
+        assert "holds a space" in error.reason
 
     @pytest.mark.parametrize(
         "folder",
@@ -639,7 +770,22 @@ class TestRefusesOtherCharacters:
         "argument",
         INJECTED
         + ["x" + text for text in INJECTED]
-        + ["a&b", "a|b", "a>b", "a<b", "a^b", "a%b%", "a*", "a?", "a=b", "a,b", "a/b", "a\tb", ""]
+        + [
+            "a b",
+            "a&b",
+            "a|b",
+            "a>b",
+            "a<b",
+            "a^b",
+            "a%b%",
+            "a*",
+            "a?",
+            "a=b",
+            "a,b",
+            "a/b",
+            "a\tb",
+            "",
+        ]
         + [None, 7],
     )
     def test_argument(self, argument):
@@ -673,7 +819,7 @@ class TestRefusesBinaryPath:
         refused("binary_path", flash_command, BOARD, PORT, path, WORK, PROJECT)
 
     def test_the_folder_of_another_work_folder(self):
-        other = "A:\\other work"
+        other = "A:\\other-work"
         refused("binary_path", flash_command, BOARD, PORT, OUT, other, PROJECT)
 
 
@@ -784,7 +930,7 @@ class TestEveryArgumentIsAccountedFor:
         plan = plan_build(firmware(sketch="upload"), BOARD, WORK, "compile")
         assert plan.compile_arguments.count("compile") == 1
         assert "upload" not in plan.compile_arguments
-        assert plan.compile_arguments[-1] == WORK + "\\projects\\compile\\source\\upload"
+        assert plan.compile_arguments[-1] == WORK + "\\projects\\compile\\copy\\upload"
 
     HOSTILE = (
         INJECTED
@@ -832,6 +978,11 @@ class TestEveryArgumentIsAccountedFor:
         config = yaml.safe_load(plan.config_text)
         for path in list(config["directories"].values()) + [config["build_cache"]["path"]]:
             assert kind(path, given["work"], set()) == "path", path
+        for name, value in plan.environment:
+            if name != "SOURCE_DATE_EPOCH":
+                assert kind(value, given["work"], set()) == "path", (name, value)
+        for path in (plan.source_folder, plan.copy_folder):
+            assert kind(path, given["work"], set()) == "path", path
 
     @pytest.mark.parametrize("value", HOSTILE)
     @pytest.mark.parametrize("position", ["board", "port", "binary", "work", "project"])
@@ -872,7 +1023,7 @@ class TestModuleRunsNothing:
 
 
 # ---------------------------------------------------------------------------
-# The two commands
+# The commands
 # ---------------------------------------------------------------------------
 
 
@@ -897,6 +1048,21 @@ class TestCommands:
         )
         assert result.exit_code == 0, result.output
         assert json.loads(result.output) == plan_build(firmware(), BOARD, WORK, PROJECT).as_dict()
+
+    def test_bus_scan_plan_prints_the_plan(self):
+        board = TestBusScanPlan.BOARDS[1]
+        result = CliRunner().invoke(
+            main, ["bus-scan-plan", "--board-id", board, "--work-folder", WORK]
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.output) == plan_bus_scan(board, WORK).as_dict()
+
+    def test_bus_scan_plan_for_another_board(self):
+        result = CliRunner().invoke(
+            main, ["bus-scan-plan", "--board-id", BOARD, "--work-folder", WORK]
+        )
+        assert result.exit_code == 1
+        assert "refused: board_id" in result.output
 
     def test_firmware_plan_with_no_firmware_block(self, tmp_path):
         # The shape of every project manifest read on 2026-12-16: "firmware": null.

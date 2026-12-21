@@ -11,7 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `firmware/test_sketches/bus_scan_qtpy_esp32s3`: a test sketch for the Adafruit
   QT Py ESP32-S3 that scans the plug-in socket's I2C bus and prints what
-  answered. It has not been compiled and has not run on a board.
+  answered. It compiles for both of the board's definitions in the ESP32 core
+  4.0.0 and has not run on a board.
 - `accelerapp.firmware.bus_scan`: reads that output by a strict grammar and
   compares it with the parts the project's manifest puts on the bus. It never
   repeats text the device printed.
@@ -26,7 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   file's text, the compile call as a list of arguments and the pinned core and
   libraries, and it returns the flash command for display only. Every path is
   under a work folder on drive A.
-- Commands `accelerapp firmware-plan` and `accelerapp flash-command`.
+- A plan also gives the environment to build in, the package index of the ESP32
+  core, and a folder for a copy of the source, which is what is compiled because
+  that core writes into the sketch's folder. Every build is dated 1 January 2020,
+  so that repeat builds in the same folder match.
+- A work folder with a space in its name is refused: the ESP32 core 4.0.0 did not
+  build under one on Windows. `display_lines` refuses a space too.
+- Commands `accelerapp firmware-plan`, `accelerapp bus-scan-plan` and
+  `accelerapp flash-command`.
 - `docs/FIRMWARE_BUILD_PLAN.md`: the rules, the decisions, and what a real
   build still needs.
 

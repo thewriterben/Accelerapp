@@ -6,17 +6,20 @@ program and touches no network: every function here is text in, data out.
 ``docs/FIRMWARE_BUILD_PLAN.md`` records the choices made here and what a real
 build still needs.
 
-Two functions do the work:
+Three functions do the work:
 
 * :func:`plan_build` takes the ``firmware`` block of a project manifest
   (OpenBuildCore's schema version 1), a board id, a work folder and the
   project's id, and returns a :class:`BuildPlan`: the text of an ``arduino-cli``
-  configuration file, the compile call as a list of arguments, and the core and
-  libraries the build needs, each by version.
+  configuration file, the compile call as a list of arguments, the environment
+  to run it in, the folders the source goes in, and the core and libraries the
+  build needs, each by version.
+* :func:`plan_bus_scan` plans the bus scan test sketch this package carries,
+  which belongs to no project and so has no manifest.
 * :func:`flash_command` returns the upload call as a list of arguments, to be
   shown to a person. Nothing here executes it.
 
-Both refuse, with :class:`BuildPlanRefused`, anything that is not a fixed
+All refuse, with :class:`BuildPlanRefused`, anything that is not a fixed
 literal, a value that passed its own check, or a path under the work folder.
 """
 
@@ -61,13 +64,14 @@ _BOARD_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 #: A Windows serial port. The studio plan writes ``^COM\d+$``; this is that
 #: rule with ASCII digits only, no leading zero and at most three digits.
 _PORT = re.compile(r"COM[1-9][0-9]{0,2}")
-#: One folder name of the work folder: letters, digits, space, dot, underscore
-#: and hyphen, starting with a letter or digit and not ending in a dot or space.
-_FOLDER_SEGMENT = r"[A-Za-z0-9](?:[A-Za-z0-9 ._-]{0,62}[A-Za-z0-9_-])?"
+#: One folder name of the work folder: letters, digits, dot, underscore and
+#: hyphen, starting with a letter or digit and not ending in a dot. No space: on
+#: 2026-12-21 the ESP32 core's own link step failed under a folder with one.
+_FOLDER_SEGMENT = r"[A-Za-z0-9](?:[A-Za-z0-9._-]{0,62}[A-Za-z0-9_-])?"
 _WORK_FOLDER = re.compile(rf"([A-Za-z]):((?:\\{_FOLDER_SEGMENT}){{1,12}})")
 _WORK_FOLDER_MAX = 120
 #: Every argument of a returned command, whatever it is, holds only these.
-_ARGUMENT = re.compile(r"[A-Za-z0-9 :\\._-]+")
+_ARGUMENT = re.compile(r"[A-Za-z0-9:\\._-]+")
 
 #: Names Windows gives to devices; a folder or file of that name is refused.
 _DEVICE_NAMES = frozenset(
@@ -105,6 +109,22 @@ _UPLOAD_FLAGS = ("--config-file", "--fqbn", "--port", "--input-dir")
 #: like every other option; the names are here so the message can say so.
 NEVER_GENERATED = ("--additional-urls", "--build-property")
 
+#: The package index each core is installed from, for a core that is not in
+#: ``arduino-cli``'s own index. A fixed table: an address is never taken from a
+#: manifest. Core 4.0.0 was installed from this one on 2026-12-21; the source of
+#: the address is in docs/FIRMWARE_BUILD_PLAN.md, "Sources".
+_INDEX_ADDRESSES = {
+    "esp32:esp32": "https://espressif.github.io/arduino-esp32/package_esp32_index.json",
+}
+
+#: Variables beginning with this, in upper or lower case (Windows does not tell
+#: them apart), are to be taken out of the environment of every call:
+#: ``arduino-cli`` reads its settings from them.
+ENVIRONMENT_REMOVE_PREFIX = "ARDUINO_"
+#: The build time every plan states: 2020-01-01 00:00:00 UTC (Benji, 2026-12-21).
+#: It is not a real build date and is not meant to look like one.
+FIXED_BUILD_TIME = "1577836800"
+
 
 class BuildPlanRefused(ValueError):
     """An input was refused. ``field`` names the input, ``reason`` says why."""
@@ -124,6 +144,17 @@ class Pin:
     version: str
 
 
+#: The bus scan test sketch (docs/BUS_SCAN.md). The core version is the one it was
+#: compiled with, and the boards are the two it was compiled for.
+BUS_SCAN_PROJECT_ID = "bus-scan"
+BUS_SCAN_SKETCH = "bus_scan_qtpy_esp32s3"
+BUS_SCAN_CORE = Pin("core", "esp32:esp32", "4.0.0")
+BUS_SCAN_BOARD_IDS = (
+    "esp32:esp32:adafruit_qtpy_esp32s3_nopsram",
+    "esp32:esp32:adafruit_qtpy_esp32s3_n4r2",
+)
+
+
 @dataclass(frozen=True)
 class BuildPlan:
     """A build, planned and not run."""
@@ -138,6 +169,17 @@ class BuildPlan:
     compile_arguments: Tuple[str, ...]
     #: The folder the compile call names for its binaries (``--output-dir``).
     output_folder: str
+    #: Where the pinned source goes. No call names it, so nothing writes to it.
+    source_folder: str
+    #: Where a fresh copy of ``source_folder`` goes before each compile. This is
+    #: what is compiled, because a core may write into the sketch's own folder.
+    copy_folder: str
+    #: Variables to set for every ``arduino-cli`` call, by name. Every variable
+    #: beginning with :data:`ENVIRONMENT_REMOVE_PREFIX` is to be removed first.
+    environment: Tuple[Tuple[str, str], ...]
+    #: The package index the core is installed from, or ``None`` when this module
+    #: knows none and the core must be in ``arduino-cli``'s own index.
+    index_address: Optional[str]
     #: The core first, then each library in the manifest's order.
     pins: Tuple[Pin, ...]
 
@@ -151,6 +193,13 @@ class BuildPlan:
             "config_text": self.config_text,
             "compile_arguments": list(self.compile_arguments),
             "output_folder": self.output_folder,
+            "source_folder": self.source_folder,
+            "copy_folder": self.copy_folder,
+            "environment": {
+                "remove_prefix": ENVIRONMENT_REMOVE_PREFIX,
+                "set": dict(self.environment),
+            },
+            "index_address": self.index_address,
             "pins": [
                 {"kind": pin.kind, "name": pin.name, "version": pin.version} for pin in self.pins
             ],
@@ -169,6 +218,9 @@ class _Layout:
     build: str
     output: str
     source: str
+    copy: str
+    home: str
+    temp: str
 
 
 def _shown(value: Any) -> str:
@@ -208,13 +260,18 @@ def _check_work_folder(work_folder: Any) -> str:
     folder = _text(field, work_folder)
     if len(folder) > _WORK_FOLDER_MAX:
         raise BuildPlanRefused(field, f"is longer than {_WORK_FOLDER_MAX} characters")
+    if " " in folder:
+        raise BuildPlanRefused(
+            field,
+            f"{_shown(folder)} holds a space, and the ESP32 core 4.0.0 does not build "
+            "under a folder whose name has one",
+        )
     match = _WORK_FOLDER.fullmatch(folder)
     if match is None:
         raise BuildPlanRefused(
             field,
             f"{_shown(folder)} is not a drive letter, a colon and one to twelve folder names "
-            "separated by single backslashes, each of letters, digits, space, dot, underscore "
-            "and hyphen",
+            "separated by single backslashes, each of letters, digits, dot, underscore and hyphen",
         )
     refusal = _drive_refusal(match.group(1).upper())
     if refusal is not None:
@@ -340,13 +397,38 @@ def _layout(work_folder: str, project_id: str) -> _Layout:
         build=f"{project}\\build",
         output=f"{project}\\out",
         source=f"{project}\\source",
+        copy=f"{project}\\copy",
+        home=f"{project}\\home",
+        temp=f"{project}\\tmp",
     )
 
 
-def _config_text(layout: _Layout) -> str:
+def _environment(layout: _Layout) -> Tuple[Tuple[str, str], ...]:
+    """What to set for every call, so that nothing lands in the user's own folders.
+
+    TEMP and TMP are not enough: on 2026-12-21 ``arduino-cli`` and the PowerShell
+    the ESP32 core starts both wrote under LOCALAPPDATA.
+    """
+    return (
+        ("TEMP", layout.temp),
+        ("TMP", layout.temp),
+        ("TMPDIR", layout.temp),
+        ("HOME", layout.home),
+        ("USERPROFILE", layout.home),
+        ("LOCALAPPDATA", f"{layout.home}\\AppData\\Local"),
+        ("APPDATA", f"{layout.home}\\AppData\\Roaming"),
+        # Read by the compiler in place of the clock for __DATE__ and __TIME__.
+        ("SOURCE_DATE_EPOCH", FIXED_BUILD_TIME),
+    )
+
+
+def _config_text(layout: _Layout, index_address: Optional[str]) -> str:
     """The configuration file. Each key is one the arduino-cli 1.4 manual lists."""
     config = {
-        "board_manager": {"additional_urls": [], "enable_unsafe_install": False},
+        "board_manager": {
+            "additional_urls": [] if index_address is None else [index_address],
+            "enable_unsafe_install": False,
+        },
         # Two more places arduino-cli writes by default outside ``directories``:
         # this one, and the build path, which the compile call sets.
         "build_cache": {"path": layout.build_cache},
@@ -374,7 +456,7 @@ def _checked_arguments(arguments: Sequence[str], flags: Sequence[str]) -> Tuple[
         if not isinstance(argument, str) or _ARGUMENT.fullmatch(argument) is None:
             raise BuildPlanRefused(
                 field,
-                f"{_shown(argument)} holds a character outside letters, digits, space, colon, "
+                f"{_shown(argument)} holds a character outside letters, digits, colon, "
                 "backslash, dot, underscore and hyphen",
             )
         if argument.startswith("-") and argument not in flags:
@@ -399,6 +481,42 @@ def plan_build(firmware: Any, board_id: Any, work_folder: Any, project_id: Any) 
     Raises:
         BuildPlanRefused: for any input that fails its check.
     """
+    if project_id == BUS_SCAN_PROJECT_ID:
+        raise BuildPlanRefused(
+            "project_id",
+            f"{_shown(project_id)} is kept for the bus scan test sketch, "
+            "whose folders this project would share",
+        )
+    return _plan(firmware, board_id, work_folder, project_id)
+
+
+def plan_bus_scan(board_id: Any, work_folder: Any) -> BuildPlan:
+    """Plan a build of the bus scan test sketch. Nothing is run or written.
+
+    The sketch is the folder ``test_sketches/bus_scan_qtpy_esp32s3`` beside this
+    module. It goes under the plan's ``source_folder`` with its name unchanged.
+
+    Raises:
+        BuildPlanRefused: for a board id that is not one of
+            :data:`BUS_SCAN_BOARD_IDS`, or a work folder that fails its check.
+    """
+    board = _check_board_id(board_id)
+    if board not in BUS_SCAN_BOARD_IDS:
+        raise BuildPlanRefused(
+            "board_id",
+            f"{_shown(board)} is not a board the bus scan sketch was compiled for: "
+            + " or ".join(BUS_SCAN_BOARD_IDS),
+        )
+    firmware = {
+        "framework": "arduino",
+        "sketch": BUS_SCAN_SKETCH,
+        "core": {"name": BUS_SCAN_CORE.name, "version": BUS_SCAN_CORE.version},
+        "libraries": None,
+    }
+    return _plan(firmware, board, work_folder, BUS_SCAN_PROJECT_ID)
+
+
+def _plan(firmware: Any, board_id: Any, work_folder: Any, project_id: Any) -> BuildPlan:
     if not isinstance(firmware, Mapping):
         raise BuildPlanRefused("firmware", "the manifest has no firmware block")
     unknown = sorted(str(key) for key in firmware if key not in _FIRMWARE_KEYS)
@@ -421,7 +539,8 @@ def plan_build(firmware: Any, board_id: Any, work_folder: Any, project_id: Any) 
     project = _check_project_id(project_id)
 
     layout = _layout(folder, project)
-    sketch_path = layout.source + "\\" + sketch.replace("/", "\\")
+    index_address = _INDEX_ADDRESSES.get(core.name)
+    sketch_path = layout.copy + "\\" + sketch.replace("/", "\\")
     compile_arguments = _checked_arguments(
         [
             PROGRAM,
@@ -443,9 +562,13 @@ def plan_build(firmware: Any, board_id: Any, work_folder: Any, project_id: Any) 
         board_id=board,
         work_folder=folder,
         config_path=layout.config_file,
-        config_text=_config_text(layout),
+        config_text=_config_text(layout, index_address),
         compile_arguments=compile_arguments,
         output_folder=layout.output,
+        source_folder=layout.source,
+        copy_folder=layout.copy,
+        environment=_environment(layout),
+        index_address=index_address,
         pins=tuple([core] + libraries),
     )
 

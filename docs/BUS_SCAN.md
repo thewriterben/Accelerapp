@@ -5,14 +5,36 @@ board's plug-in socket and `accelerapp.firmware.bus_scan` checks that the parts
 the manifest names are the parts that answer. It belongs to the studio's firmware
 build tool (OBC Master, `docs/electronics-design-studio/PLAN.md`, row A7).
 
-**The sketch has not been compiled, and no board has run it.** What is said here
-about the ESP32 Arduino core comes from reading its source (see "Sources").
+**The sketch compiles, and no board has run it.** What is said here about how the
+ESP32 Arduino core behaves on a board comes from reading its source (see
+"Sources").
 
 ## Using it
 
 The sketch is `src/accelerapp/firmware/test_sketches/bus_scan_qtpy_esp32s3`. It is
-for one board, the Adafruit QT Py ESP32-S3. Compiling and flashing it is not
-part of this slice.
+for one board, the Adafruit QT Py ESP32-S3. This prints how to build it, and runs
+nothing:
+
+```
+accelerapp bus-scan-plan --board-id ID --work-folder FOLDER
+```
+
+`ID` is `esp32:esp32:adafruit_qtpy_esp32s3_nopsram` or
+`esp32:esp32:adafruit_qtpy_esp32s3_n4r2`. Put the sketch's folder, with its name
+unchanged, in the plan's `source_folder`. `FIRMWARE_BUILD_PLAN.md` says how to
+follow a plan.
+
+Compiled on 2026-12-21 from that plan, with `arduino-cli` 1.4.1 and the core
+4.0.0:
+
+| Board definition | Program | Share of its space | Global variables |
+|---|---|---|---|
+| `nopsram` | 389,433 bytes | 18% | 56,592 bytes (17%) |
+| `n4r2` | 392,419 bytes | 13% | 56,668 bytes (17%) |
+
+Earlier builds, in other folders and with another build date, were 16 bytes
+smaller. One of them had `--warnings all` and gave no warning about the sketch's
+own file.
 
 It scans, waits three seconds and scans again. A scan is longer when addresses
 time out: the core waits up to 50 ms for each, 5.6 seconds for all 112. Save at
@@ -122,19 +144,17 @@ Each is cheap to change until a board has run the sketch.
 
 ## What a first run still needs
 
-Nothing below was done, downloaded or installed.
-
-1. `arduino-cli`, the ESP32 core and its tools (see `FIRMWARE_BUILD_PLAN.md`).
+1. A build tool that follows the plan, or a person who does.
 2. Which board definition to use. The core has two for this board,
    `adafruit_qtpy_esp32s3_nopsram` and `adafruit_qtpy_esp32s3_n4r2`, and the
    board's OpenPartsCore record does not say which one matches. The sketch
-   accepts either.
+   compiles for either.
 3. The board and its modules. The first run should also be made with the sensor
    unplugged, to see the check fail.
 
 ## Sources
 
-Read on 2026-12-21; nothing was saved.
+Read on 2026-12-21.
 
 - `espressif/arduino-esp32` at tag `4.0.0`: `variants/adafruit_qtpy_esp32s3_nopsram`
   and `variants/adafruit_qtpy_esp32s3_n4r2` (`pins_arduino.h`),
@@ -142,6 +162,7 @@ Read on 2026-12-21; nothing was saved.
   `cores/esp32/USBCDC.cpp`, `cores/esp32/esp32-hal-i2c.c` and
   `esp32-hal-i2c-ng.c`, `boards.txt`, `platform.txt`.
 - The core has two I2C drivers and compiles the second with ESP-IDF 5.4 or later,
-  the first below that. Both turn on the internal pull-ups. Which ESP-IDF version
-  core 4.0.0 is built on was not established.
+  the first below that. Core 4.0.0 is built on ESP-IDF 6.1.1 (`esp_idf_version.h`
+  in its `esp32s3-libs`), so it uses the second. Both turn on the internal
+  pull-ups.
 - OpenBuildCore at `ddf32fb3` and OpenPartsCore at `24e42ace`.
