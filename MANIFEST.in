@@ -4,5 +4,6 @@ include requirements.txt
 recursive-include src/accelerapp/templates *
 include src/accelerapp/hardware/registry.json
 include src/accelerapp/firmware/templates.json
+recursive-include src/accelerapp/firmware/test_sketches *.ino
 recursive-include examples *.yaml
 recursive-include docs *.md

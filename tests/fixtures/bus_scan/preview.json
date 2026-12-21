@@ -1,0 +1,66 @@
+{
+  "project": "env-monitor-modules",
+  "i2c": {
+    "status": "recorded",
+    "buses": [
+      {
+        "net": "SDA1",
+        "modules": [
+          {
+            "ref": "U2",
+            "pin": "SDI",
+            "part_id": "electronic/adafruit-2652-bme280-stemma-qt",
+            "addresses": [
+              118,
+              119
+            ],
+            "default": 119,
+            "clock": [
+              {
+                "pin": "SCK",
+                "nets": [
+                  "SCL1"
+                ]
+              }
+            ],
+            "address_pins": [
+              {
+                "pin": "SDO",
+                "nets": []
+              }
+            ]
+          },
+          {
+            "ref": "U3",
+            "pin": "Data",
+            "part_id": "electronic/adafruit-326-oled-128x64-stemma-qt",
+            "addresses": [
+              60,
+              61
+            ],
+            "default": 61,
+            "clock": [
+              {
+                "pin": "Clk",
+                "nets": [
+                  "SCL1"
+                ]
+              }
+            ],
+            "address_pins": [
+              {
+                "pin": "DC",
+                "nets": []
+              }
+            ]
+          }
+        ],
+        "flags": [],
+        "clock_flags": [],
+        "unread": [
+          "U1"
+        ]
+      }
+    ]
+  }
+}
