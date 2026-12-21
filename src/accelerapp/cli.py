@@ -9,7 +9,13 @@ import click
 
 from . import __version__
 from .core import AccelerappCore
-from .firmware.build_plan import BuildPlanRefused, display_lines, flash_command, plan_build
+from .firmware.build_plan import (
+    BuildPlanRefused,
+    display_lines,
+    flash_command,
+    plan_build,
+    plan_bus_scan,
+)
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
 
 
@@ -178,6 +184,20 @@ def firmware_plan(manifest, board_id, work_folder):
         raise click.ClickException(f"{manifest} is not a project manifest")
     try:
         plan = plan_build(document.get("firmware"), board_id, work_folder, document.get("id"))
+    except BuildPlanRefused as refused:
+        raise click.ClickException(f"refused: {refused}")
+    click.echo(json.dumps(plan.as_dict(), indent=2))
+
+
+@main.command("bus-scan-plan")
+@click.option("--board-id", required=True, help="Arduino board id: vendor:architecture:board")
+@click.option("--work-folder", required=True, help="Folder every path in the plan is under")
+def bus_scan_plan(board_id, work_folder):
+    """
+    Print the build plan for the bus scan test sketch, as JSON. Runs nothing.
+    """
+    try:
+        plan = plan_bus_scan(board_id, work_folder)
     except BuildPlanRefused as refused:
         raise click.ClickException(f"refused: {refused}")
     click.echo(json.dumps(plan.as_dict(), indent=2))

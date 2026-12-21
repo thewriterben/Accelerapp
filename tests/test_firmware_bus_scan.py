@@ -325,8 +325,8 @@ class TestSketch:
     def test_folder_and_file_share_a_name(self):
         assert SKETCH.stem == SKETCH.parent.name
 
-    def test_it_says_it_is_uncompiled(self):
-        assert "UNCOMPILED" in self.text
+    def test_it_says_no_board_has_run_it(self):
+        assert "NOT YET RUN" in self.text
 
 
 def test_module_opens_and_starts_nothing():

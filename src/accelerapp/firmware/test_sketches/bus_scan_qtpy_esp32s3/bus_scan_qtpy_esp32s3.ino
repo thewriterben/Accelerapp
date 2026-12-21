@@ -1,7 +1,7 @@
 // Bus scan test firmware for the Adafruit QT Py ESP32-S3.
 //
-// UNCOMPILED: no Arduino tool has built this sketch and no board has run it.
-// It was written from the source of the ESP32 Arduino core 4.0.0; see
+// NOT YET RUN: it compiles for both of the board's definitions in the ESP32
+// Arduino core 4.0.0 (2026-12-21), and no board has run it. See
 // docs/BUS_SCAN.md, which also says what is still to be done.
 //
 // Flashed before a project's own firmware. It scans the board's plug-in
