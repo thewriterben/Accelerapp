@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Bus scan check
+
+- `firmware/test_sketches/bus_scan_qtpy_esp32s3`: a test sketch for the Adafruit
+  QT Py ESP32-S3 that scans the plug-in socket's I2C bus and prints what
+  answered. It has not been compiled and has not run on a board.
+- `accelerapp.firmware.bus_scan`: reads that output by a strict grammar and
+  compares it with the parts the project's manifest puts on the bus. It never
+  repeats text the device printed.
+- Command `accelerapp bus-scan-check`.
+- `docs/BUS_SCAN.md`: what passes, what fails, what cannot be judged, and what a
+  first run still needs.
+
 ### Added - Firmware build plan
 
 - `accelerapp.firmware.build_plan`: plans an `arduino-cli` build from a project

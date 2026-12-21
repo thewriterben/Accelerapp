@@ -1,0 +1,132 @@
+{
+  "schema_version": 1,
+  "id": "env-monitor-modules",
+  "bom": [
+    {
+      "ref": "U1",
+      "part_id": "boards/adafruit-qtpy-esp32s3",
+      "qty": 1,
+      "role": "controller",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": false
+    },
+    {
+      "ref": "U2",
+      "part_id": "electronic/adafruit-2652-bme280-stemma-qt",
+      "qty": 1,
+      "role": "sensor",
+      "alternates": [
+        "electronic/sparkfun-15440-bme280-qwiic"
+      ],
+      "distributor_hints": [
+        {
+          "source": "adafruit",
+          "kind": "maker-part-number",
+          "value": "2652",
+          "checked_on": "2026-12-13",
+          "region": null,
+          "lead_time_days": null
+        }
+      ],
+      "optional": false
+    },
+    {
+      "ref": "W1",
+      "part_id": "electronic/lead-jst-sh-1.0-4pin",
+      "qty": 1,
+      "role": "lead",
+      "alternates": null,
+      "distributor_hints": [
+        {
+          "source": "adafruit",
+          "kind": "maker-part-number",
+          "value": "4210",
+          "checked_on": "2026-12-13",
+          "region": null,
+          "lead_time_days": null
+        },
+        {
+          "source": "sparkfun",
+          "kind": "listing-name",
+          "value": "Qwiic Cable - 100mm",
+          "checked_on": "2026-12-13",
+          "region": null,
+          "lead_time_days": null
+        }
+      ],
+      "optional": false
+    },
+    {
+      "ref": "U3",
+      "part_id": "electronic/adafruit-326-oled-128x64-stemma-qt",
+      "qty": 1,
+      "role": "display",
+      "alternates": [
+        "electronic/sparkfun-23453-oled-128x64-qwiic"
+      ],
+      "distributor_hints": [
+        {
+          "source": "adafruit",
+          "kind": "maker-part-number",
+          "value": "326",
+          "checked_on": "2026-12-13",
+          "region": null,
+          "lead_time_days": null
+        }
+      ],
+      "optional": true
+    },
+    {
+      "ref": "W2",
+      "part_id": "electronic/lead-jst-sh-1.0-4pin",
+      "qty": 1,
+      "role": "display-lead",
+      "alternates": null,
+      "distributor_hints": null,
+      "optional": true
+    }
+  ],
+  "wiring": [
+    {
+      "net": "3V3",
+      "from": "U1.3V3",
+      "to": "U2.VIN"
+    },
+    {
+      "net": "GND",
+      "from": "U1.GND",
+      "to": "U2.GND"
+    },
+    {
+      "net": "SDA1",
+      "from": "U1.SDA1",
+      "to": "U2.SDI"
+    },
+    {
+      "net": "SCL1",
+      "from": "U1.SCL1",
+      "to": "U2.SCK"
+    },
+    {
+      "net": "3V3",
+      "from": "U1.3V3",
+      "to": "U3.VIN"
+    },
+    {
+      "net": "GND",
+      "from": "U1.GND",
+      "to": "U3.GND"
+    },
+    {
+      "net": "SDA1",
+      "from": "U1.SDA1",
+      "to": "U3.Data"
+    },
+    {
+      "net": "SCL1",
+      "from": "U1.SCL1",
+      "to": "U3.Clk"
+    }
+  ]
+}

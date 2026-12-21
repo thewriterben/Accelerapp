@@ -10,6 +10,7 @@ import click
 from . import __version__
 from .core import AccelerappCore
 from .firmware.build_plan import BuildPlanRefused, display_lines, flash_command, plan_build
+from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
 
 
 @click.group()
@@ -199,6 +200,68 @@ def flash_command_lines(board_id, port, binary_path, work_folder, project_id):
         raise click.ClickException(f"refused: {refused}")
     for line in lines:
         click.echo(line)
+
+
+@main.command("bus-scan-check")
+@click.argument("capture", type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "--manifest",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="The project's manifest (OpenBuildCore schema version 1)",
+)
+@click.option(
+    "--preview",
+    required=True,
+    type=click.Path(exists=True, dir_okay=False),
+    help="What OpenBuildCore's plan_build.py --json printed for that project",
+)
+@click.option("--json", "as_json", is_flag=True, help="Print the result as JSON")
+def bus_scan_check(capture, manifest, preview, as_json):
+    """
+    Check a bus scan's serial output against the parts a project expects.
+
+    CAPTURE: Path to the text the bus scan test sketch printed
+
+    Ends with 0 when the check passes, 1 when it fails, and 2 when it cannot
+    be judged.
+    """
+    documents = []
+    for path in (manifest, preview):
+        try:
+            # Bytes, so that json finds the encoding: Windows PowerShell's ">"
+            # writes UTF-16.
+            documents.append(json.loads(Path(path).read_bytes()))
+        except (ValueError, RecursionError):
+            raise click.UsageError(f"{path} is not JSON")
+        except OSError:
+            raise click.UsageError(f"{path} cannot be read")
+    # A character is at most four bytes in UTF-8 and UTF-16, so a file cut here is
+    # still over the limit once decoded, and the check refuses it.
+    try:
+        with open(capture, "rb") as stream:
+            data = stream.read(4 * MAX_CAPTURE + 4)
+    except OSError:
+        raise click.UsageError(f"{capture} cannot be read")
+    encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    text = data.decode(encoding, errors="replace")
+    try:
+        result = check_bus_scan(text, *documents)
+    except BusScanRefused as refused:
+        raise click.UsageError(f"cannot be judged: {refused}")
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), indent=2))
+    else:
+        for part in result.parts:
+            where = "no answer" if part.answered is None else f"answered on 0x{part.answered:02X}"
+            click.echo(f"{part.ref} {part.part_id}: {where}")
+        for problem in result.problems:
+            click.echo(f"problem: {problem}")
+        for note in result.notes:
+            click.echo(f"note: {note}")
+        click.echo("passed" if result.passed else "failed")
+    if not result.passed:
+        raise SystemExit(1)
 
 
 if __name__ == "__main__":
