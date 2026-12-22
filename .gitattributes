@@ -10,6 +10,10 @@
 
 * text=auto eol=lf
 
+# Another maker's files, kept byte for byte so that they can be compared with
+# the original. Bosch publishes its driver with CRLF line endings.
+src/accelerapp/firmware/project_sketches/*/src/** -text
+
 # Windows batch files must stay CRLF to run at all.
 *.bat text eol=crlf
 *.cmd text eol=crlf
