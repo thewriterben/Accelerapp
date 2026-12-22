@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Bus scan build
+
+- `accelerapp bus-scan-build`: compiles the bus scan test sketch with
+  `arduino-cli` and prints a record with the size and SHA-256 of every file it
+  made. It needs the ESP32 core already installed in the work folder, blocks
+  `arduino-cli`'s downloads, and flashes nothing. A build for one board deletes
+  the last build for the other.
+- `accelerapp.firmware.build_run`: the module behind it. It refuses a work folder
+  that leads anywhere else through a link or has one inside, an installed core
+  that is not the plan's, anything in the folder for hand-installed libraries, and a second build
+  while one runs.
+
 ### Added - Board id lookup
 
 - `accelerapp.firmware.board_lookup`: finds the Arduino board id of a project's
