@@ -6,9 +6,10 @@ and pressure with a BME280 breakout. Its sketch prints the readings over USB, an
 firmware build tool (OBC Master, `docs/electronics-design-studio/PLAN.md`, row A7).
 
 **The sketch compiles, and no board has run it.** The tests also run it on a
-computer, against a simulated sensor. Without a C++ compiler they skip that part. The
-simulated sensor is this project's own model of the chip, so it shows what the sketch
-does with an answer, not that a real sensor gives it.
+computer, against a simulated sensor. Where neither `g++` nor `clang++` is on the
+path, they skip that part. The simulated sensor is this project's own model of the
+chip, so it shows what the sketch does with an answer, not that a real sensor gives
+it.
 
 ## Using it
 
@@ -104,12 +105,14 @@ here.
 | `--elf` was given, and another build printed the lines | Fail |
 | There is no whole line of the sketch in the capture | Fail |
 
+One row that says "Fail" is enough, whatever other rows apply.
+
 A run is the lines of one start of the board. The last run is the last one in the
 capture, so a later start that printed nothing into it does not show.
 
 One cut line at each end of a capture is usual, and a cut line is not used. The
-exception is a failed try that is cut inside the last number of its line. It still
-counts as a failed try, and `-100` can show as `-10` or `-1`.
+exception is a failed try that still has a digit of its last code. It counts as a
+failed try, and `-100` can show as `-10` or `-1`.
 
 It cannot be judged when:
 
