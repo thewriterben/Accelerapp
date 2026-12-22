@@ -80,8 +80,8 @@ _DEVICE_NAMES = frozenset(
     + [f"LPT{n}" for n in range(1, 10)]
 )
 
-#: The keys ``$defs/firmware`` allows. This module reads the first four, and
-#: :mod:`.board_lookup` reads ``board``.
+#: The keys ``$defs/firmware`` allows. This module reads the first four.
+#: :mod:`.board_lookup` reads ``board``, and :mod:`.build_run` ``source`` and ``secrets``.
 _FIRMWARE_KEYS = frozenset(
     [
         "framework",
@@ -210,10 +210,9 @@ class BuildPlan:
 
 @dataclass(frozen=True)
 class _Layout:
-    """Every path a plan names. All of them are under the work folder."""
+    """Every path a plan names but :func:`_data_folder`. All are under the work folder."""
 
     config_file: str
-    data: str
     downloads: str
     user: str
     build_cache: str
@@ -391,7 +390,6 @@ def _layout(work_folder: str, project_id: str) -> _Layout:
     project = f"{work_folder}\\projects\\{project_id}"
     return _Layout(
         config_file=f"{project}\\arduino-cli.yaml",
-        data=f"{project}\\data",
         # Shared by every project in the work folder: the archives kept here are
         # what lets a later build run with the network off.
         downloads=f"{work_folder}\\downloads",
@@ -404,6 +402,16 @@ def _layout(work_folder: str, project_id: str) -> _Layout:
         home=f"{project}\\home",
         temp=f"{project}\\tmp",
     )
+
+
+def _data_folder(work_folder: str, core: Pin) -> str:
+    """Where this version of this core is installed (``directories.data``).
+
+    One folder for every project that pins it: an installed core takes gigabytes,
+    and a build only reads it. Another version has another folder, so that each
+    holds one core.
+    """
+    return f"{work_folder}\\core\\{core.name.replace(':', '-')}-{core.version}"
 
 
 def _environment(layout: _Layout) -> Tuple[Tuple[str, str], ...]:
@@ -425,7 +433,7 @@ def _environment(layout: _Layout) -> Tuple[Tuple[str, str], ...]:
     )
 
 
-def _config_text(layout: _Layout, index_address: Optional[str]) -> str:
+def _config_text(layout: _Layout, data: str, index_address: Optional[str]) -> str:
     """The configuration file. Each key is one the arduino-cli 1.4 manual lists."""
     config = {
         "board_manager": {
@@ -436,7 +444,7 @@ def _config_text(layout: _Layout, index_address: Optional[str]) -> str:
         # this one, and the build path, which the compile call sets.
         "build_cache": {"path": layout.build_cache},
         "directories": {
-            "data": layout.data,
+            "data": data,
             "downloads": layout.downloads,
             "user": layout.user,
         },
@@ -570,7 +578,7 @@ def _plan(firmware: Any, board_id: Any, work_folder: Any, project_id: Any) -> Bu
         board_id=board,
         work_folder=folder,
         config_path=layout.config_file,
-        config_text=_config_text(layout, index_address),
+        config_text=_config_text(layout, _data_folder(folder, core), index_address),
         compile_arguments=compile_arguments,
         output_folder=layout.output,
         source_folder=layout.source,
