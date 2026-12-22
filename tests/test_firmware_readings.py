@@ -154,9 +154,11 @@ class TestFailedTries:
 
     def test_line_cut_inside_its_last_code_is_still_a_failed_try(self):
         whole = line(2, "failed at_0x77=-2 at_0x76=-100")
-        result = check_readings(capture(line(1)) + whole[:-2])
-        assert (result.readings, result.failed) == (1, 1)
-        assert "on 0x76, code -1." in result.problems[0]
+        for lost, left in ((1, "-10"), (2, "-1")):
+            result = check_readings(capture(line(1)) + whole[:-lost])
+            assert (result.readings, result.failed) == (1, 1)
+            assert f"on 0x76, code {left}." in result.problems[0]
+        assert check_readings(capture(line(1)) + whole[:-3]).failed == 0
 
 
 class TestRuns:
@@ -178,7 +180,7 @@ class TestRuns:
     def test_missing_tries_are_counted(self):
         result = check_readings(capture(line(3), line(4), line(9)))
         assert result.passed and result.missing == 4
-        assert any(note.startswith("4 tries are not in the capture") for note in result.notes)
+        assert any("no line of 4 of the tries" in note for note in result.notes)
 
     def test_joined_captures_of_one_run_are_one_run(self):
         first, second = capture(line(1), line(2)), capture(line(5), line(6))
@@ -193,12 +195,25 @@ class TestRuns:
             [line(1, up_s=30), line(2, up_s=20)],
             [line(1), line(1, boot="ffffffff"), line(2)],
             [line(1), line(1, elf=OTHER_ELF), line(2)],
+            [line(2), line(1), line(1, boot="ffffffff")],
         ],
-        ids=["repeated", "count-back", "clock-back", "earlier-start-again", "earlier-build-again"],
+        ids=[
+            "repeated",
+            "count-back",
+            "clock-back",
+            "earlier-start-again",
+            "earlier-build-again",
+            "count-back-in-an-earlier-run",
+        ],
     )
     def test_lines_out_of_order_are_refused(self, lines):
         refused = refusal(capture(*lines))
         assert refused.field == "capture" and "not in order" in refused.reason
+
+    def test_earlier_run_of_another_build_does_not_fail(self):
+        text = capture(line(1, elf=OTHER_ELF), line(1))
+        assert check_readings(text, elf_sha256=ELF).passed
+        assert not check_readings(text, elf_sha256=OTHER_ELF).passed
 
     def test_two_tries_in_the_same_second_are_in_order(self):
         assert check_readings(capture(line(1, up_s=5), line(2, up_s=5))).passed
@@ -515,6 +530,23 @@ class TestCommand:
         assert outcome.exit_code == 0
         assert "2 readings over 20 seconds, 0 failed, 1 missing" in outcome.output
         assert "note: 1 line(s) in the capture are not whole lines" in outcome.output
+
+    def test_lost_byte_in_utf_16_costs_all_that_follows(self, tmp_path):
+        text = b"\xff\xfe" + capture(line(1), line(2), line(3)).encode("utf-16-le")
+        at = text.index("n=2 ".encode("utf-16-le"))
+        outcome = self.run(tmp_path, text[:at] + text[at + 1 :])
+        assert "1 readings over 0 seconds, 0 failed, 0 missing" in outcome.output
+        assert "note: 1 line(s) in the capture are not whole lines" in outcome.output
+
+    def test_utf_16_without_its_mark_has_no_line(self, tmp_path):
+        outcome = self.run(tmp_path, capture(line(1)).encode("utf-16-le"))
+        assert outcome.exit_code == 1 and "no whole line" in outcome.output
+
+    @pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
+    def test_mark_inside_a_joined_capture_costs_the_line_after_it(self, tmp_path, encoding):
+        first, second = capture(line(1), line(2)), capture(line(3), line(4))
+        outcome = self.run(tmp_path, first.encode(encoding) + second.encode(encoding))
+        assert "3 readings over 30 seconds, 0 failed, 1 missing" in outcome.output
 
     def test_build_is_named_by_its_elf_file(self, tmp_path):
         elf = tmp_path / "program.elf"

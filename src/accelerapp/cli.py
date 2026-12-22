@@ -437,12 +437,13 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json):
 
     CAPTURE: Path to the text the env-monitor-modules sketch printed
 
-    Judges the lines since the board last started. A reading at an end of what the
-    sensor can report fails, whatever range you give. A range you give is checked
-    as well, its ends included.
+    Judges the last run in the capture: the lines of the last start that printed
+    any. A reading at an end of what the sensor can report fails, whatever range you
+    give. A range you give is checked as well, and both its ends are inside it.
 
     Ends with 0 when the check passes and 1 when it fails. Ends with 2 when it
-    cannot be judged, when a file cannot be read, and when it is interrupted.
+    cannot be judged, when a file cannot be read, when the command is given wrongly,
+    and when it is interrupted.
     """
     given = {"temperature": temperature, "humidity": humidity, "pressure": pressure}
     expected = {name: limits for name, limits in given.items() if limits is not None}

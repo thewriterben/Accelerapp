@@ -3,10 +3,11 @@ Checks the readings that the env-monitor-modules sketch prints.
 
 The sketch in ``project_sketches/env_monitor_modules`` prints one line about every
 ten seconds: a reading of its sensor, or why there is none. ``check_readings()``
-takes the text a serial monitor captured, and judges the lines since the board last
-started. It fails when a try gave no reading, when a reading is at an end of what
-the sensor can report or outside a range the caller expects, when another build than
-the caller's printed the lines, and when there are none.
+takes the text a serial monitor captured, and judges the last run in it: the lines
+of the last start that printed any. It fails when a try gave no reading, when a
+reading is at an end of what the sensor can report or outside a range the caller
+expects, when the caller names a build and another one printed the run, and when the
+text has no whole line of the sketch.
 
 **What the device prints is untrusted.** It is read by a strict grammar, and no
 text from it is ever repeated: a result holds numbers and the build's SHA-256, which
@@ -95,11 +96,12 @@ class Quantity:
 class ReadingsResult:
     """The outcome of a check. ``problems`` is empty exactly when it passed.
 
-    Everything but ``notes`` is about the last run in the capture: the lines since
-    the board last started. ``elf_sha256`` names the build that printed them, and is
-    ``None`` when the capture holds no line of the sketch. ``missing`` counts tries
-    between the run's first line in the capture and its last that have no line there.
-    ``seconds`` is from that first line to that last one.
+    Everything but ``notes`` is about the last run in the capture. A run is the lines
+    of one start of the board, so a start that printed nothing there does not show.
+    ``elf_sha256`` names the build that printed the run, and is ``None`` when the
+    capture holds no whole line of the sketch. ``missing`` counts tries between the
+    run's first line in the capture and its last that have no line there. ``seconds``
+    is from that first line to that last one.
     """
 
     project_id: str
@@ -179,12 +181,14 @@ def check_readings(
     first, last = run[0], run[-1]
     if len(runs) > 1:
         notes.append(
-            f"The capture holds {len(runs) - 1} earlier run(s). Only the last one, since the "
-            "board last started, was checked."
+            f"The capture holds {len(runs) - 1} earlier run(s). Only the last run was checked."
         )
     missing = last.number - first.number + 1 - len(run)
     if missing:
-        notes.append(f"{missing} tries are not in the capture, so nothing is known about them.")
+        notes.append(
+            f"The capture has no line of {missing} of the tries between the run's first and last, "
+            "so nothing is known about them."
+        )
     if elf_sha256 is None:
         notes.append("No build was given, so the check does not say whether this is the right one.")
     elif last.run[0] != elf_sha256:

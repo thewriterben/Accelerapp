@@ -5,10 +5,10 @@ and pressure with a BME280 breakout. Its sketch prints the readings over USB, an
 `accelerapp.firmware.readings` checks what it printed. Both belong to the studio's
 firmware build tool (OBC Master, `docs/electronics-design-studio/PLAN.md`, row A7).
 
-**The sketch compiles, and no board has run it.** Where there is a C++ compiler, the
-tests also run it on a computer, against a simulated sensor. That sensor is this
-project's own model of the chip, so it shows what the sketch does with an answer,
-not that a real sensor gives it.
+**The sketch compiles, and no board has run it.** The tests also run it on a
+computer, against a simulated sensor. Without a C++ compiler they skip that part. The
+simulated sensor is this project's own model of the chip, so it shows what the sketch
+does with an answer, not that a real sensor gives it.
 
 ## Using it
 
@@ -33,9 +33,9 @@ sketch or the driver. The core's C library can print decimals, which some small 
 cannot. No other board or core was tried.
 
 Save the serial output to a file, without timestamps. The board prints only while a
-terminal is connected to its port, which it learns from the DTR line. In
-Oh-Ben-Claw's serial monitor that is `lines = "both-high"`. The sketch prints a line
-about every ten seconds, so a minute gives about six. Then:
+terminal has its port open with the DTR line high. Oh-Ben-Claw's `serial_monitor` does
+that while it reads, if its entry for the port says `lines = "both-high"`. The sketch
+prints a line about every ten seconds, so a minute gives about six. Then:
 
 ```
 accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
@@ -44,7 +44,7 @@ accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
 
 | Input | What it is |
 |---|---|
-| `CAPTURE` | The saved serial output, in UTF-8, or in UTF-16 with a byte-order mark. Several captures may be joined, the oldest first |
+| `CAPTURE` | The saved serial output, in UTF-8, or in UTF-16 with a byte-order mark. Several captures may be joined, the oldest first. If each has a mark of its own, a mark in the middle costs the line after it |
 | `--elf FILE` | The ELF file of the build that should be on the board, `env_monitor_modules.ino.elf` in its output folder. The check compares its SHA-256 with the one the board prints |
 | `--temperature LOW HIGH` | The range you expect, in °C. Both ends are inside it |
 | `--humidity LOW HIGH` | The same for relative humidity, in % |
@@ -55,7 +55,7 @@ accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
 |---|---|
 | 0 | The check passed |
 | 1 | It failed |
-| 2 | It cannot be judged, the command was given wrongly, or it was interrupted. The message says which |
+| 2 | It cannot be judged, for a reason listed under "Outcomes". Also when the command was given wrongly or interrupted. The message says which |
 
 A range you leave out is not guessed: the answer says which readings had none.
 
@@ -104,34 +104,44 @@ here.
 | `--elf` was given, and another build printed the lines | Fail |
 | There is no whole line of the sketch in the capture | Fail |
 
-A run is the lines since the board last started. One cut line at each end of a
-capture is usual. A line about a failed try that is cut inside its last code still
-counts as a failed try, and the code shown is the part that is left.
+A run is the lines of one start of the board. The last run is the last one in the
+capture, so a later start that printed nothing into it does not show.
+
+One cut line at each end of a capture is usual, and a cut line is not used. The
+exception is a failed try that is cut inside the last number of its line. It still
+counts as a failed try, and `-100` can show as `-10` or `-1`.
 
 It cannot be judged when:
 
-- the lines of one run are not in order, as when captures of it are joined in the
-  wrong order or one is in there twice;
+- the lines of a run, an earlier one included, are not in order, as when captures of
+  it are joined in the wrong order or one is in there twice;
 - a range is not two numbers, does not have the lower one first, or goes beyond what
   the sensor can report;
 - the capture is over 4,000,000 characters, which is about two days of lines;
 - the file given as `--elf` is not an ELF file;
 - a file cannot be read.
 
-Two mistakes are not refused. When captures of two different runs are joined the
-newest first, the older run is the last one, so it is the one judged. Bytes that are
-not valid text make their line one that is not used, like any other line that is not
-the sketch's.
+Two mistakes are not refused:
+
+- **Captures of two runs, joined the newest first.** The older run is then the last
+  one, so it is the one judged.
+- **Damaged bytes, or another encoding.** In UTF-8, a byte that is not valid text
+  costs its line. In UTF-16, one lost byte costs its line and every line after it.
+  UTF-16 without a byte-order mark gives no whole line, so the check fails.
 
 ## What a pass does not say
 
 - **That a reading is right.** The check has no second instrument. A sensor that
   reads three degrees too high passes when the range allows it.
+- **That every digit arrived as it was printed.** The lines carry no checksum. A line
+  with a digit changed or lost can still have the right form, and the check then uses
+  the wrong number.
 - **Anything about the time between two tries**, or about tries that are not in the
   capture.
-- **That the board kept running.** Tries after the last line are not counted as
-  missing, so a board that stopped early can pass. The answer says how many seconds
-  the lines cover: compare that with how long you captured.
+- **That the board kept running.** Only tries between the run's first line and its
+  last are counted as missing. A board that stopped early can pass, and so can one
+  that started again and printed nothing. The answer says how many seconds the lines
+  cover: compare that with how long you captured.
 - **That the air is not at an end of the range.** At a true humidity of 100 % the
   check fails, because the driver gives the same number for a sensor that reads
   nonsense.
@@ -164,8 +174,10 @@ has run the sketch.
 4. **Any failed try fails the check.** A sensor that answers most of the time has a
    fault.
 5. **Only the last run is judged**, so a capture may begin before a restart. A note
-   says how many earlier runs there were, and nothing in them fails the check. A
-   device that restarts by itself shows only in that note.
+   says how many earlier runs there were. A failed try, a reading out of range or
+   another build in one of them does not fail the check, but lines out of order in one
+   still mean that the capture cannot be judged. A device that restarts by itself
+   shows only in that note.
 6. **The driver's answer is not enough.** It does not check that a measurement ran.
    What the sensor holds after a reset would come out as a believable temperature, so
    the sketch looks at the sensor's status and at the raw values first.
