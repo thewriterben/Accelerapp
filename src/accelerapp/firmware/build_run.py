@@ -365,6 +365,15 @@ def _check_supported(plan: BuildPlan) -> None:
         )
 
 
+def _not_installed(plan: BuildPlan, found: str) -> BuildPlanRefused:
+    core = plan.pins[0]
+    return BuildPlanRefused(
+        "installed",
+        f"the plan needs {core.name} {core.version} and nothing else, and "
+        f"{_directories(plan)['data']} has {found}. This tool installs nothing",
+    )
+
+
 def _check_installed(plan: BuildPlan, answer: Mapping[str, Any]) -> Pin:
     """The installed core, when it is exactly what the plan pins."""
     core = plan.pins[0]
@@ -373,12 +382,7 @@ def _check_installed(plan: BuildPlan, answer: Mapping[str, Any]) -> Pin:
         raise BuildFailed("arduino-cli core list did not answer with a list of platforms")
     found = [f"{one.get('id')} {one.get('installed_version')}" for one in platforms]
     if found != [f"{core.name} {core.version}"]:
-        raise BuildPlanRefused(
-            "installed",
-            f"the plan needs {core.name} {core.version} and nothing else, and "
-            f"{_directories(plan)['data']} has {', '.join(found) or 'no core'}. "
-            "This tool installs nothing",
-        )
+        raise _not_installed(plan, ", ".join(found) or "no core")
     _refuse_overrides(plan)
     return core
 
@@ -542,6 +546,9 @@ def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
     copy = os.path.join(plan.copy_folder, sketch.name)
     build = plan.compile_arguments[plan.compile_arguments.index("--build-path") + 1]
     _refuse_links(plan)
+    # arduino-cli makes this folder when it is missing, and every project shares it.
+    if not os.path.isdir(_directories(plan)["data"]):
+        raise _not_installed(plan, "no core")
 
     os.makedirs(project, exist_ok=True)
     try:

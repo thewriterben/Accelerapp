@@ -147,7 +147,7 @@ def plan_moved(plan, base):
 def bench(tmp_path, monkeypatch):
     """A work folder, a stand-in program, and calls that use them."""
     base = tmp_path.resolve() / "w"
-    base.mkdir()
+    (base / DATA).mkdir(parents=True)
     program = tmp_path.resolve() / "arduino-cli.exe"
     program.write_bytes(b"the program")
     cli = FakeCli()
@@ -181,6 +181,11 @@ def bench(tmp_path, monkeypatch):
 def everything(folder):
     """What is in a folder: the bytes of each file, and nothing for each folder."""
     return {path: path.read_bytes() if path.is_file() else None for path in folder.rglob("*")}
+
+
+def untouched(bench):
+    """Whether the work folder has what the bench put there, the core's folder, and no more."""
+    return set(everything(bench.base)) == {bench.base / "core", bench.base / DATA}
 
 
 def put(path):
@@ -416,6 +421,13 @@ class TestRefusesInstalled:
         path = put(bench.base / name)
         assert f"{path} is not in the plan" in refused(bench, "installed")
 
+    def test_a_missing_core_folder_is_not_made(self, bench):
+        shutil.rmtree(bench.base / DATA)
+        before = sorted(bench.base.rglob("*"))
+        assert f"{bench.base / DATA} has no core" in refused(bench, "installed")
+        assert not bench.cli.calls
+        assert sorted(bench.base.rglob("*")) == before
+
     def test_a_newer_core_beside_it_is_named_by_its_version(self, bench):
         bench.build()
         put(bench.base / CORES / "4.0.1")
@@ -431,7 +443,7 @@ class TestRefusesInstalled:
         plan = dataclasses.replace(plan, pins=plan.pins + (Pin("library", "Some Library", "1.0"),))
         monkeypatch.setattr(build_run, "plan_bus_scan", lambda board, folder: plan)
         refused(bench, "firmware.libraries")
-        assert not bench.cli.calls and not list(bench.base.iterdir())
+        assert not bench.cli.calls and untouched(bench)
 
     def test_a_question_that_fails(self, bench):
         bench.cli.question_code = 7
@@ -485,6 +497,7 @@ class TestRefusesFolders:
         elsewhere.mkdir()
         (elsewhere / "file.txt").write_text("not ours")
         link = tmp_path / place
+        shutil.rmtree(link, ignore_errors=True)
         link.parent.mkdir(parents=True, exist_ok=True)
         link_folder(link, elsewhere)
         assert "leads to" in refused(bench, "work_folder")
@@ -512,7 +525,7 @@ class TestRefusesFolders:
             bench, "work_folder", lambda: build_bus_scan(BOARD, folder, str(bench.program))
         )
         assert "leads to" in reason
-        assert not list(bench.base.iterdir())
+        assert untouched(bench)
 
     def test_a_work_folder_that_is_not_there(self, bench):
         folder = str(bench.base / "missing")
@@ -626,7 +639,7 @@ class TestUploadCall:
 
     def test_without_a_build(self, bench):
         assert f"{bench.record} is missing" in self.refused(bench)
-        assert not list(bench.base.iterdir())
+        assert untouched(bench)
 
     def test_after_a_compile_that_failed(self, bench):
         bench.build()
@@ -955,7 +968,7 @@ class TestProject:
         with pytest.raises(BuildPlanRefused) as caught:
             build_project(block, board, str(bench.base), project_id, str(bench.program))
         assert caught.value.field == field, str(caught.value)
-        assert not bench.cli.calls and not list(bench.base.iterdir())
+        assert not bench.cli.calls and untouched(bench)
         return caught.value.reason
 
     @pytest.mark.parametrize("board", BUS_SCAN_BOARD_IDS)
