@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Bus scan result file
+
+- `accelerapp bus-scan-check --save FILE`: keeps the result in a new JSON file
+  with the SHA-256 of the capture, the manifest and the preview it judged, and
+  prints a reference to that file in the form Oh-Ben-Claw's build record takes. A
+  failed check is kept too; one that cannot be judged is not. A file that is
+  already there is never replaced. The record refuses an id with a credential's
+  word in it, such as `token-1.json`; the command does not check for that.
+- `accelerapp.firmware.bus_scan_result`: the module behind it.
+
 ### Added - Bus scan build
 
 - `accelerapp bus-scan-build`: compiles the bus scan test sketch with

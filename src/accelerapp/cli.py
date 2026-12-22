@@ -19,6 +19,7 @@ from .firmware.build_plan import (
 )
 from .firmware.build_run import BuildFailed, build_bus_scan
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
+from .firmware.bus_scan_result import ResultNotSaved, check_new_file, result_bytes, save_result
 
 
 @click.group()
@@ -303,21 +304,34 @@ def flash_command_lines(board_id, port, binary_path, work_folder, project_id):
     help="What OpenBuildCore's plan_build.py --json printed for that project",
 )
 @click.option("--json", "as_json", is_flag=True, help="Print the result as JSON")
-def bus_scan_check(capture, manifest, preview, as_json):
+@click.option(
+    "--save",
+    type=click.Path(),
+    help="Keep the result, passed or failed, in this new .json file, for a build record",
+)
+def bus_scan_check(capture, manifest, preview, as_json, save):
     """
     Check a bus scan's serial output against the parts a project expects.
 
     CAPTURE: Path to the text the bus scan test sketch printed
 
-    Ends with 0 when the check passes, 1 when it fails, and 2 when it cannot
-    be judged.
+    Ends with 0 when the check passes and 1 when it fails. Ends with 2 when it
+    cannot be judged, when a file cannot be read, and when the result cannot be
+    saved, passed or failed.
     """
-    documents = []
+    if save is not None:
+        # Before the files are read and judged. save_result() checks again.
+        try:
+            check_new_file(save)
+        except ResultNotSaved as refused:
+            raise click.UsageError(f"--save: {refused}")
+    contents, documents = [], []
     for path in (manifest, preview):
         try:
             # Bytes, so that json finds the encoding: Windows PowerShell's ">"
             # writes UTF-16.
-            documents.append(json.loads(Path(path).read_bytes()))
+            contents.append(Path(path).read_bytes())
+            documents.append(json.loads(contents[-1]))
         except (ValueError, RecursionError):
             raise click.UsageError(f"{path} is not JSON")
         except OSError:
@@ -335,8 +349,17 @@ def bus_scan_check(capture, manifest, preview, as_json):
         result = check_bus_scan(text, *documents)
     except BusScanRefused as refused:
         raise click.UsageError(f"cannot be judged: {refused}")
+    output, reference = result.as_dict(), None
+    if save is not None:
+        names = [Path(path).name for path in (capture, manifest, preview)]
+        kept = result_bytes(result, *zip(names, [data, *contents]), version=__version__)
+        try:
+            reference = save_result(save, kept)
+        except ResultNotSaved as refused:
+            raise click.UsageError(f"--save: {refused}")
+        output["reference"] = reference
     if as_json:
-        click.echo(json.dumps(result.as_dict(), indent=2))
+        click.echo(json.dumps(output, indent=2))
     else:
         for part in result.parts:
             where = "no answer" if part.answered is None else f"answered on 0x{part.answered:02X}"
@@ -345,6 +368,8 @@ def bus_scan_check(capture, manifest, preview, as_json):
             click.echo(f"problem: {problem}")
         for note in result.notes:
             click.echo(f"note: {note}")
+        if reference is not None:
+            click.echo(f"saved, build record reference: {json.dumps(reference)}")
         click.echo("passed" if result.passed else "failed")
     if not result.passed:
         raise SystemExit(1)

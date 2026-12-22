@@ -430,6 +430,11 @@ class TestCommand:
         text = scan(SENSOR) + noise + "\U0001f600" * 1000
         assert self.run(tmp_path, text.encode(encoding)).exit_code == 2
 
+    def test_without_save_nothing_is_kept(self, tmp_path):
+        result = self.run(tmp_path, scan(SENSOR), "--json")
+        assert "reference" not in json.loads(result.output)
+        assert [entry.name for entry in tmp_path.iterdir()] == ["capture.txt"]
+
     def test_raw_bytes_from_the_port(self, tmp_path):
         result = self.run(tmp_path, b"\xff\x00\x81\n" + scan(SENSOR).encode())
         assert result.exit_code == 0

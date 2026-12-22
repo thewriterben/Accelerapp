@@ -44,7 +44,7 @@ time out: the core waits up to 50 ms for each, 5.6 seconds for all 112. Save at
 least twenty seconds of the serial output to a file, without timestamps, then:
 
 ```
-accelerapp bus-scan-check CAPTURE --manifest MANIFEST --preview PREVIEW [--json]
+accelerapp bus-scan-check CAPTURE --manifest MANIFEST --preview PREVIEW [--json] [--save FILE]
 ```
 
 | Input | What it is |
@@ -57,11 +57,57 @@ accelerapp bus-scan-check CAPTURE --manifest MANIFEST --preview PREVIEW [--json]
 |---|---|
 | 0 | Passed; there may be notes |
 | 1 | Failed |
-| 2 | Cannot be judged, or a file cannot be read |
+| 2 | Cannot be judged, a file cannot be read, or the result, passed or failed, cannot be saved |
 
 A pass says that something answered at an address each required part can use. It
 does not identify the part: another module with the same address looks the same.
 It says nothing about whether the part measures correctly.
+
+### Keeping the result
+
+`--save FILE` keeps the result, passed or failed, in a new JSON file:
+
+| Key | What it holds |
+|---|---|
+| `format` | `accelerapp-bus-scan-result/1` |
+| `accelerapp_version` | The package's version. It is not raised for each change, so it does not say which commit judged the scan |
+| `judged` | For the capture, the manifest and the preview: the file's name, its size in bytes and the SHA-256 of the bytes that were judged |
+| `result` | What `--json` prints without `--save` |
+
+The command then prints a reference with the kind `test_result`, the file's name
+as its id, and the file's SHA-256. With `--json` it is under the key `reference`.
+A reference in Oh-Ben-Claw's build record has that form; which ids the record
+refuses is below. Nothing puts the reference in a record by itself, and the
+record does not look for the file, so keep the file.
+
+When the capture is a log that Oh-Ben-Claw's `serial_monitor` kept, the SHA-256
+under `judged.capture` is the one that tool gave, unless the log was changed.
+
+- The file's name must be at most 128 characters of ASCII letters, digits and
+  `. _ @ + -`, start with a letter or digit, and end in `.json`.
+- A name that begins with a Windows device name and a dot, such as `CON.json`,
+  is refused on every system. The device names are `CON`, `PRN`, `AUX`, `NUL`,
+  `COM1` to `COM9` and `LPT1` to `LPT9`, in any letter case. Windows 11
+  (build 26300) made a plain file of `NUL.json` when it was tried, but
+  `ntpath.isreserved` in Python 3.14 counts such a name as reserved, and its
+  source says the rules vary across Windows versions.
+- The build record refuses an id that looks like a credential's name to it: one
+  with `password`, `secret` or `token` as a whole word, for example, or with
+  `key` after `api`. It would refuse `token-1.json`. This command does not check
+  for that. A kept file can be renamed: the id is then the new name, and the
+  SHA-256 is the same.
+- The folder must exist, and a file that is already there is never replaced. The
+  name, the folder and the file are checked first: if one is refused, nothing is
+  judged.
+- A scan that cannot be judged is not kept.
+- If the file cannot be made, or cannot be written and read back, the command
+  ends with 2 and prints no result, whether the scan passed or failed. A file
+  that the command made and could not finish is removed again by its name, if
+  it can be.
+- The command puts no time in the file and names the three files without their
+  folders, so the same three files under the same names, judged by the same
+  code, give the same bytes. A name can have a time in it, as the name of a log
+  kept by `serial_monitor` has.
 
 ## What the sketch prints
 
