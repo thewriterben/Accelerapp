@@ -2,6 +2,7 @@
 Command-line interface for Accelerapp.
 """
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -19,6 +20,8 @@ from .firmware.build_plan import (
 from .firmware.build_run import BuildFailed, build_bus_scan, checked_flash_command
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
 from .firmware.bus_scan_result import ResultNotSaved, check_new_file, result_bytes, save_result
+from .firmware.readings import MAX_CAPTURE as MAX_READINGS_CAPTURE
+from .firmware.readings import ReadingsRefused, check_readings
 
 
 @click.group()
@@ -310,6 +313,19 @@ class _Judgement(click.Command):
             raise click.UsageError("interrupted")
 
 
+def _read_capture(path, longest):
+    """Read what a serial monitor captured, as bytes and as text."""
+    # A character is at most four bytes in UTF-8 and UTF-16, so a file cut here is
+    # still over the limit once decoded, and the check refuses it.
+    try:
+        with open(path, "rb") as stream:
+            data = stream.read(4 * longest + 4)
+    except OSError:
+        raise click.UsageError(f"{path} cannot be read")
+    encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
+    return data, data.decode(encoding, errors="replace")
+
+
 @main.command("bus-scan-check", cls=_Judgement)
 @click.argument("capture", type=click.Path(exists=True, dir_okay=False))
 @click.option(
@@ -357,15 +373,7 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
             raise click.UsageError(f"{path} is not JSON")
         except OSError:
             raise click.UsageError(f"{path} cannot be read")
-    # A character is at most four bytes in UTF-8 and UTF-16, so a file cut here is
-    # still over the limit once decoded, and the check refuses it.
-    try:
-        with open(capture, "rb") as stream:
-            data = stream.read(4 * MAX_CAPTURE + 4)
-    except OSError:
-        raise click.UsageError(f"{capture} cannot be read")
-    encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
-    text = data.decode(encoding, errors="replace")
+    data, text = _read_capture(capture, MAX_CAPTURE)
     try:
         result = check_bus_scan(text, *documents)
     except BusScanRefused as refused:
@@ -391,6 +399,77 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
             click.echo(f"note: {note}")
         if reference is not None:
             click.echo(f"saved, build record reference: {json.dumps(reference)}")
+        click.echo("passed" if result.passed else "failed")
+    if not result.passed:
+        raise SystemExit(1)
+
+
+def _elf_sha256(path):
+    """The SHA-256 of a build's ELF file, which is the name the program prints."""
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as stream:
+            block = stream.read(1 << 20)
+            if not block.startswith(b"\x7fELF"):
+                raise click.UsageError(f"--elf: {path} is not an ELF file")
+            while block:
+                digest.update(block)
+                block = stream.read(1 << 20)
+    except OSError:
+        raise click.UsageError(f"--elf: {path} cannot be read")
+    return digest.hexdigest()
+
+
+@main.command("readings-check", cls=_Judgement)
+@click.argument("capture", type=click.Path(exists=True, dir_okay=False))
+@click.option(
+    "--elf",
+    type=click.Path(exists=True, dir_okay=False),
+    help="The ELF file of the build that should have printed the capture",
+)
+@click.option("--temperature", type=(float, float), metavar="LOW HIGH", help="Expected, in C")
+@click.option("--humidity", type=(float, float), metavar="LOW HIGH", help="Expected, in %")
+@click.option("--pressure", type=(float, float), metavar="LOW HIGH", help="Expected, in hPa")
+@click.option("--json", "as_json", is_flag=True, help="Print the result as JSON")
+def readings_check(capture, elf, temperature, humidity, pressure, as_json):
+    """
+    Check the readings a sensor sketch printed.
+
+    CAPTURE: Path to the text the env-monitor-modules sketch printed
+
+    A reading at an end of what the sensor can report always fails. A range you
+    give is checked as well, its ends included.
+
+    Ends with 0 when the check passes and 1 when it fails. Ends with 2 when it
+    cannot be judged, when a file cannot be read, and when it is interrupted.
+    """
+    given = {"temperature": temperature, "humidity": humidity, "pressure": pressure}
+    expected = {name: limits for name, limits in given.items() if limits is not None}
+    build = None if elf is None else _elf_sha256(elf)
+    _, text = _read_capture(capture, MAX_READINGS_CAPTURE)
+    try:
+        result = check_readings(text, expected, build)
+    except ReadingsRefused as refused:
+        raise click.UsageError(f"cannot be judged: {refused}")
+    if as_json:
+        click.echo(json.dumps(result.as_dict(), indent=2))
+    else:
+        if result.elf_sha256 is not None:
+            click.echo(f"build: ELF SHA-256 {result.elf_sha256}")
+            click.echo(
+                f"{result.readings} readings over {result.seconds} seconds, "
+                f"{result.failed} failed, {result.missing} missing"
+            )
+        for quantity in result.quantities:
+            if quantity.lowest is not None:
+                click.echo(
+                    f"{quantity.name}: {quantity.lowest:.2f} to {quantity.highest:.2f} "
+                    f"{quantity.unit}"
+                )
+        for problem in result.problems:
+            click.echo(f"problem: {problem}")
+        for note in result.notes:
+            click.echo(f"note: {note}")
         click.echo("passed" if result.passed else "failed")
     if not result.passed:
         raise SystemExit(1)
