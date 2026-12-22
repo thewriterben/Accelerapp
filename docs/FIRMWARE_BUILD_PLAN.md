@@ -1,8 +1,9 @@
 # Firmware build plan
 
 `accelerapp.firmware.build_plan` plans an `arduino-cli` build and never runs one.
-`accelerapp.firmware.build_run` runs one such plan, the bus scan test sketch's
-(see "Running a build"). They are the first slices of the studio's firmware build
+`accelerapp.firmware.build_run` runs such a plan for a sketch this package
+carries: the bus scan test sketch, or the one a project's manifest names (see
+"Running a build"). They are the first slices of the studio's firmware build
 tool (OBC Master, `docs/electronics-design-studio/PLAN.md`, section 13 and row
 A7).
 
@@ -10,9 +11,9 @@ A7).
 comes out. `accelerapp.firmware.board_lookup`, which finds a project's Arduino
 board id, is the same. The `firmware-plan` command reads the files for both.
 
-One sketch has been compiled for two boards, with `arduino-cli` 1.4.1 and the
-ESP32 core 4.0.0, all on 2026-12-21 (see "What has been tried"). No other core,
-no library and no upload has been tried. What this document says about
+Two sketches have been compiled, each for the same two boards, with `arduino-cli`
+1.4.1 and the ESP32 core 4.0.0 (see "What has been tried"). No other core, no
+installed library and no upload has been tried. What this document says about
 `arduino-cli` and does not mark as tried comes from the 1.4 manual or the 1.4.1
 source (see "Sources").
 
@@ -26,17 +27,19 @@ source (see "Sources").
 | `board_of(manifest)` | The board the manifest's firmware is for: its line of the bill of materials and that line's part. In `board_lookup` |
 | `look_up_board_id(manifest, record, board_id)` | A `BoardLookup`: the board id to build for, whether the record or the caller chose it, the name and core version the record gives, and notes to read before relying on it (decision 3). In `board_lookup` |
 | `display_lines(arguments)` | The same list, one argument per line, each in single quotes |
-| `build_bus_scan(board_id, work_folder, program)` | A `BuildRecord`: what was run, with what, and the size and SHA-256 of every file it made. In `build_run`, and the only call here that starts a program |
+| `build_bus_scan(board_id, work_folder, program)` | A `BuildRecord`: what was run, with what, and the size and SHA-256 of every file it made. In `build_run` |
+| `build_project(firmware, board_id, work_folder, project_id, program)` | The same, for a project whose manifest names a sketch this package carries (decision 15). In `build_run`. This and `build_bus_scan` are the only calls here that start a program |
 | `checked_flash_command(board_id, port, binary_path, work_folder, project_id)` | What `flash_command` returns, and a reference to the program for Oh-Ben-Claw's build record. It refuses when the files are not the ones `build_bus_scan` recorded (see "The upload call"). In `build_run` |
 
-`firmware-plan` and `bus-scan-plan` print a plan as JSON. `bus-scan-build` runs a
-build and prints its record as JSON. `flash-command` compares the files with that
-record and prints the upload call:
+`firmware-plan` and `bus-scan-plan` print a plan as JSON. `firmware-build` and
+`bus-scan-build` run a build and print its record as JSON. `flash-command` compares
+the files with the record of a bus scan build and prints the upload call:
 
 ```
 accelerapp firmware-plan MANIFEST --parts FOLDER --work-folder FOLDER
 accelerapp firmware-plan MANIFEST --parts FOLDER --board-id ID --work-folder FOLDER
 accelerapp firmware-plan MANIFEST --board-id ID --work-folder FOLDER
+accelerapp firmware-build MANIFEST --parts FOLDER --board-id ID --work-folder FOLDER --arduino-cli PATH
 accelerapp bus-scan-plan --board-id ID --work-folder FOLDER
 accelerapp bus-scan-build --board-id ID --work-folder FOLDER --arduino-cli PATH
 accelerapp flash-command --board-id ID --port COMn --binary-path FOLDER --work-folder FOLDER --project-id ID
@@ -45,8 +48,10 @@ accelerapp flash-command --board-id ID --port COMn --binary-path FOLDER --work-f
 `--parts` is an OpenPartsCore folder. With it, the command looks the board id up
 in the board's record, `data/boards/<board>.json`, and the output has one more
 key, `board_lookup`. Without it, `--board-id` is needed and no record is read.
+`firmware-build` takes the two in the same three ways as `firmware-plan`; the
+record it saves does not have `board_lookup`.
 
-`firmware-plan` uses the manifest's `firmware` block and its `id`, and with
+Both use the manifest's `firmware` block and its `id`, and with
 `--parts` its bill of materials (`bom`) too. The manifest's `name` is display
 text and is not used.
 
@@ -62,8 +67,8 @@ Every path in a plan is under the work folder.
 | Path | What it is |
 |---|---|
 | `<work>\downloads` | `directories.downloads`: the archives `arduino-cli` fetches. One folder for every project, so a later build can find them with the network off |
+| `<work>\core\<core>-<version>` | `directories.data`: one version of one core, with its tools. One folder for every project that pins it (decision 19). For `esp32:esp32` 4.0.0 it is `core\esp32-esp32-4.0.0` |
 | `<work>\projects\<id>\arduino-cli.yaml` | The configuration file. Every call passes it with `--config-file` |
-| `<work>\projects\<id>\data` | `directories.data`: installed cores and tools, for this project only |
 | `<work>\projects\<id>\user` | `directories.user`: installed libraries, for this project only |
 | `<work>\projects\<id>\cache` | `build_cache.path` |
 | `<work>\projects\<id>\build` | `--build-path` |
@@ -100,6 +105,8 @@ Each refusal is a `BuildPlanRefused` whose `field` names the input.
 
 A version that is missing, `null`, `latest`, a range or one number is "not pinned".
 
+These are the plan's rules. `build_project` refuses more (decision 15).
+
 After those checks every finished command passes one more: each argument holds
 only letters, digits, colon, backslash, dot, underscore and hyphen, and an
 argument that begins with a hyphen must be one of that command's four fixed
@@ -131,7 +138,7 @@ drive C, or a `subst` drive, passes this rule. `build_run` refuses both: see
 
 ## Decisions
 
-Decisions 1 to 14 are the planner's. 15 to 18 are `build_run`'s.
+Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
 
 1. **A plan is data, and `build_plan` runs nothing.** The task for that slice.
    A test reads the module's imports and fails if it gains one that could start
@@ -252,10 +259,18 @@ Decisions 1 to 14 are the planner's. 15 to 18 are `build_run`'s.
     every core, because the work folder is a free choice and one rule is easier
     to keep than one for each core.
 
-15. **Only the bus scan sketch can be built.** No manifest has a firmware block,
-    so a command that builds a project would have nothing to build and could not
-    be tried. `build_run` refuses a plan that names a library, for the same
-    reason.
+15. **Only a sketch this package carries can be built** (Benji's choice,
+    2026-12-22). `firmware.sketch` is the name of a folder in
+    `src/accelerapp/firmware/project_sketches`, and `firmware.source` is `null`.
+    One is there: `env_monitor_modules`. The manifest does not say which files the
+    sketch has. This repository's commit does, and the build record has the SHA-256
+    of each file. `build_project` refuses what nothing here handles:
+
+    - a `source`: nothing here fetches one;
+    - a secret: nothing here gives a build one;
+    - a library: nothing here installs one;
+    - any core but `esp32:esp32` 4.0.0, and any board id but the two in
+      `BUS_SCAN.md`: which files an upload sends was read only for those.
 
 16. **The program gets a short list of variables, not the caller's.** They are the
     plan's, and `SystemRoot`, `ComSpec` and a `PATH` of three Windows folders.
@@ -272,13 +287,24 @@ Decisions 1 to 14 are the planner's. 15 to 18 are `build_run`'s.
 18. **Any link is refused, on drive A or not.** `build_run` empties folders. A
     path that is its own real path needs no second drive rule, and nothing
     outside the project folder can be emptied through one. A link further down
-    is refused as well: with `data\packages` a junction to drive C, `data` is
-    still its own real path, and the compile could read and write there.
+    is refused as well: with the core folder's `packages` a junction to drive C, the
+    core folder is still its own real path, and the compile could read and write
+    there.
+
+19. **One installed core for every project that pins its version** (Benji's choice,
+    2026-12-22). The core with its tools takes 7.7 GB, and a build only reads it
+    (see "What has been tried"). The folder is named by the core and its version, so
+    it holds one core. Two core names can give one folder name (`a-b:c` and
+    `a:b-c`); a build then refuses, because the installed core is not the plan's. A
+    core in `projects\bus-scan\data`, where the first version of this tool wanted
+    it, needs no new install: move that folder. The program has the full paths of
+    some of the core's files in it, so a build after the move is another program.
 
 ## What has been tried
 
 On 2026-12-21, on this project's Windows PC, for the bus scan sketch and the two
-board ids in `BUS_SCAN.md`:
+board ids in `BUS_SCAN.md`. Each project then had its own core folder,
+`projects\<id>\data`, and `data` below is that one:
 
 - The core and its tools came to 25 archives, 2,414,008,439 bytes. Each matched
   the SHA-256 in its package index. One installed core takes 7.7 GB.
@@ -343,16 +369,36 @@ It was not asked about `user`. The source of 1.4.1 says that it also looks for c
 in `user\hardware` and for libraries in `user\libraries`, and that a library there
 can win over the core's own.
 
+On 2026-12-22, on the same PC and for the same two board ids. The installed core had
+been moved to `core\esp32-esp32-4.0.0` by a rename, with nothing downloaded:
+
+- `firmware-build` built `env_monitor_modules` from a copy of its manifest with the
+  firmware block in `READINGS_CHECK.md`, and `bus-scan-build` built the bus scan
+  sketch, each twice for both boards. A build took 23 to 27 seconds. The second gave
+  the same record as the first, with the same hash for each of the six files in
+  `out`.
+- Those eight builds changed none of the 89,451 files and folders in the core's
+  folder and `downloads`, compared by path, size and time.
+- The two sketches, built at the same time for one board, gave the same records as
+  alone.
+- Each of these was refused: the manifest as it is, without a firmware block; a
+  `source`; a secret; a library; another sketch name, or the same one in capitals;
+  another core version; the id `bus-scan`; another board id; a work folder on drive
+  C; one that does not exist; one without the core's folder; and a `building` folder
+  left by another build.
+- `flash-command` printed the call for the bus scan. It refused
+  `env-monitor-modules`, and a record from before the move.
+
 ## What a real build still needs
 
 This is for a project's own firmware. The bus scan sketch needs only
 `arduino-cli` (item 2) and, from item 3, the core with its index and tools: it
 has no manifest and no library, its two board ids are in `BUS_SCAN.md`, and its
-source is in this repository. Nothing here installs a core yet: see "For the
-slice that installs".
+source is in this repository. `env-monitor-modules` needs the same, and item 1.
+Nothing here installs a core yet: see "For the slice that installs".
 
-1. **A manifest with a firmware block.** None has one, so no core, library or
-   version is named anywhere, and no file to download can be listed yet.
+1. **A manifest with a firmware block.** None in OpenBuildCore has one.
+   `READINGS_CHECK.md` has the block that `env-monitor-modules` was built with.
 2. **`arduino-cli` itself** (decision 5). Version 1.4.1 is on this PC only
    inside Arduino IDE 2.3.8, on drive C, and that copy is what the trial ran. A
    pinned copy on drive A would be a
@@ -362,28 +408,32 @@ slice that installs".
    GitHub's release listing gave them on 2026-12-16; the file was not fetched).
 3. **The package index, the core's archive, its tools and each library's
    archive.** Their names, sources and sizes follow from the manifest's pins
-   and the index, and none can be stated before item 1.
+   and the index, so for another core, and for any library, none can be stated
+   before item 1.
 4. **The board id**, when the board's record lists none or several, and the index
    address if the core is not `esp32:esp32` (decisions 3 and 4). Of the eleven
    projects, only `env-monitor-modules` has a board whose record lists ids, and
    it lists two.
 5. **The pinned source**, fetched and checked against `firmware.source.sha256`,
-   put under `source`.
+   put under `source`. Only for a sketch this package does not carry: a build puts
+   the package's own there.
 
 ## Running a build
 
-`bus-scan-build` does this, in this order. A refusal is a `BuildPlanRefused`; when
-a program was started and failed, it is a `BuildFailed`.
+`bus-scan-build` and `firmware-build` do this, in this order. A refusal is a
+`BuildPlanRefused`; when a program was started and failed, it is a `BuildFailed`.
 
-1. Makes the plan, with all its checks.
+1. Makes the plan, with all its checks. Then `firmware-build` refuses what
+   decision 15 lists. Nothing is written and no program is started before that.
 2. Checks the program: the full path of a file named `arduino-cli.exe`. Another
    name is refused, because Windows starts a `.cmd` or `.bat` file through its
    command interpreter, which reads the arguments again.
 3. Refuses a work folder that does not exist, and any path it uses that leads
    somewhere other than where it says: a junction, a symbolic link or a `subst`
-   drive. A junction or symbolic link anywhere inside the project folder or
-   `downloads` is refused too. That search took under a second with the core
-   installed (89,425 files and folders in `data`).
+   drive. A junction or symbolic link anywhere inside the project folder,
+   `downloads` or the core's folder is refused too. That search took under a second
+   with the core installed (89,425 files and folders). A work folder without the
+   core's folder is refused here too: `arduino-cli` makes it when it is missing.
 4. Makes the `building` folder. If it is there already, another build is running
    or one was cut off, and this one is refused. After a cut-off build, delete it
    by hand.
@@ -393,16 +443,17 @@ a program was started and failed, it is a `BuildFailed`.
    `HTTPS_PROXY` variables.
 6. Asks `arduino-cli` for its version and for the installed cores. The one core
    the plan pins must be installed, at its version, and no other. Then it refuses
-   anything in `user`; anything beside the core's folder (`4.0.0` in
-   `data\packages\esp32\hardware\esp32`); and a `platform.txt` in `data\packages`,
-   whose settings override those of every core. `arduino-cli` 1.4.1 can take files
-   from those places instead of that core's own, and its list of cores does not
-   always show it.
+   anything in `user`; anything beside the folder of the core's version (`4.0.0` in
+   `packages\esp32\hardware\esp32`, in the core's folder); and a `platform.txt` in
+   that `packages`, whose settings override those of every core. `arduino-cli`
+   1.4.1 can take files from those places instead of that core's own, and its list
+   of cores does not always show it.
 7. Puts the package's sketch in `source` if that is missing. A `source` that
    differs from the package's sketch is refused and left as it is.
 8. Notes the size and SHA-256 of three files outside `out` that an upload uses:
    the configuration file and, in the core, `boot_app0.bin` and the board's
-   `tinyuf2.bin`. In the record they are `upload_files`.
+   `tinyuf2.bin`. In the record they are `upload_files`, each by its path under the
+   work folder.
 9. **Deletes the last build**: its record, `build`, `out` and `copy`. Then copies
    `source` to `copy`. Two boards share these folders, so building for one deletes
    what was built for the other.
@@ -424,8 +475,9 @@ What it does not do, also stated in the record's `notes`:
 Any version of `arduino-cli` is used. The record has its version and SHA-256, and
 a note when it is not 1.4.1, the only one tried.
 
-A long work folder can bring paths past the 260 characters some Windows programs
-accept. The lengths here do not prevent it.
+A long work folder can bring paths past the 259 characters some Windows programs
+accept. The lengths here do not prevent it: under a work folder of 21 characters,
+the longest path in the ESP32 core 4.0.0 has exactly 259.
 
 ## The upload call
 
@@ -436,10 +488,11 @@ order:
 1. An input that fails its check (see "What is refused"), and any project but
    `bus-scan`.
 2. A link, as a build does (step 3 above), and a `building` folder.
-3. No record; one in a format it does not know, which includes any made before this
-   check existed; and one about another board, project, core version or output
-   folder. The folder may be typed in other upper and lower case than at the build.
-   The two boards share `out`, and their programs have the same name.
+3. No record; one in a format it does not know, which includes any made before
+   projects shared the core's folder (decision 19); and one about another board,
+   project, core version or output folder. The folder may be typed in other upper
+   and lower case than at the build. The two boards share `out`, and their
+   programs have the same name.
 4. A configuration file that is missing or is not the one the build wrote.
    `arduino-cli` 1.4.1 reads a missing one as an empty one, and then uses its own
    folders, which are on drive C.
@@ -450,7 +503,8 @@ order:
    `arduino-cli` takes for each board when none is given: `tinyuf2` for the
    `nopsram` board, `tinyuf2_noota` for the `n4r2` board. Other boards of the core
    send other files. Then what a build refuses at the end of step 6 above: anything
-   in `user` or beside the core's folder, and a `platform.txt` in `data\packages`.
+   in `user` or beside the folder of the core's version, and a `platform.txt` in
+   `packages`.
 6. A file in `out` that is missing or has changed since the build, and anything
    there that is not from the build, an empty folder included. `arduino-cli` reads
    the names of folders too when it looks for the program.
@@ -499,6 +553,8 @@ What to know before running the call:
 ## For the slice that installs
 
 - Give the install the same environment as the build (decision 16).
+- The core's folder is shared (decision 19), so an install into it changes it for
+  every project that uses it.
 - Record the hash of every archive in `downloads`.
 - Installing a library can bring in other libraries it depends on; those are not
   in the manifest and are not pinned. `build_run` refuses any library until this
@@ -523,7 +579,8 @@ What to know before running the call:
   `docs/en/esptool/basic-commands.rst` ("Fast Reflashing").
 - Oh-Ben-Claw `docs/BUILD-RECORD.md`, at `12b5c30d`.
 - OpenBuildCore `schema/project.v1.schema.json` and `data/projects/*.json`, at
-  its main on 2026-12-16, and again on 2026-12-21 (`ddf32fb3`).
+  its main on 2026-12-16, and again on 2026-12-21 (`ddf32fb3`). At the same
+  commit, `scripts/validate.py`, read on 2026-12-22.
 - OpenPartsCore `schema/part.schema.json`, `data/boards/*.json` and ADR-0011 in
   its `DECISIONS.md`, at its main on 2026-12-21 (`46ad237e`).
 - OBC Master `docs/electronics-design-studio/PLAN.md`, section 13, row A7,

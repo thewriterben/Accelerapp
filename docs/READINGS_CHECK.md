@@ -18,20 +18,39 @@ The sketch is
 board, the Adafruit QT Py ESP32-S3, with the breakout on its plug-in socket. It does
 not use the project's optional display.
 
-No command here builds it yet: `bus-scan-build` builds only the bus scan sketch, and
-the project's manifest has no firmware block. Compiled on 2026-12-22 by hand with the
-code behind `bus-scan-build`, `arduino-cli` 1.4.1 and the core 4.0.0:
+`accelerapp firmware-build` compiles it from a manifest with a firmware block, and
+flashes nothing (`FIRMWARE_BUILD_PLAN.md`, "Running a build"). The project's manifest
+in OpenBuildCore has no such block yet. The sketch was compiled on 2026-12-22 from a
+copy of that manifest with this block added, by `arduino-cli` 1.4.1 with the core
+4.0.0:
+
+```json
+"firmware": {
+  "source": null,
+  "framework": "arduino",
+  "board": "U1",
+  "sketch": "env_monitor_modules",
+  "core": {"name": "esp32:esp32", "version": "4.0.0"},
+  "libraries": null,
+  "secrets": null,
+  "flash_method": "usb-serial",
+  "tests": [
+    {"kind": "bus-scan", "expect": "the sensor answers at 0x77 on the connector's bus"},
+    {"kind": "reading", "expect": "a plausible temperature, humidity and pressure about every ten seconds"}
+  ]
+}
+```
 
 | Board definition | Program | Share of its space | Global variables |
 |---|---|---|---|
 | `nopsram` | 393,257 bytes | 18% | 56,672 bytes (17%) |
 | `n4r2` | 396,267 bytes | 13% | 56,748 bytes (17%) |
 
-In both, the hash that the program carries is the SHA-256 of the build's ELF file. A
-second compile for `nopsram` in the same folder, with `--warnings all`, gave the same
-ELF file. Its only warnings are about the compiler's command line, none about the
-sketch or the driver. The core's C library can print decimals, which some small ones
-cannot. No other board or core was tried.
+In both, the hash that the program carries is the SHA-256 of the build's ELF file. An
+earlier compile for `nopsram`, with `--warnings all`, gave warnings about the
+compiler's command line only, none about the sketch or the driver. The core's C
+library can print decimals, which some small ones cannot. No other board or core was
+tried.
 
 Save the serial output to a file, without timestamps. The board prints only while a
 terminal has its port open with the DTR line high. Oh-Ben-Claw's `serial_monitor` does
@@ -191,8 +210,7 @@ has run the sketch.
 
 ## What a first run still needs
 
-1. A command that builds the sketch from the project's manifest, and a firmware block
-   in that manifest.
+1. A firmware block in the project's manifest.
 2. A way to put the program on the board. Nothing here flashes one, and
    `accelerapp flash-command` prints the upload call only for the bus scan.
 3. Which board definition to use. The board's OpenPartsCore record does not say which
