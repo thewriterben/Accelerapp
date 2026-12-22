@@ -9,6 +9,7 @@ import click
 
 from . import __version__
 from .core import AccelerappCore
+from .firmware.board_lookup import board_of, look_up_board_id
 from .firmware.build_plan import (
     BuildPlanRefused,
     display_lines,
@@ -166,27 +167,68 @@ def info():
     click.echo("  https://github.com/thewriterben/Accelerapp")
 
 
+def _read_json(path):
+    try:
+        # Bytes, so that json finds the encoding.
+        return json.loads(Path(path).read_bytes())
+    except (ValueError, RecursionError) as error:
+        raise click.ClickException(f"{path} is not JSON: {error}")
+    except OSError as error:
+        raise click.ClickException(f"{path} cannot be read: {error.strerror}")
+
+
+def _look_up_board(document, parts, board_id):
+    """The board id for a manifest, from OpenPartsCore's record of its board."""
+    board = board_of(document)
+    folder = Path(parts) / "data" / "boards"
+    if not folder.is_dir():
+        raise click.ClickException(f"{parts} is not an OpenPartsCore folder: no data/boards in it")
+    path = folder / f"{board.slug}.json"
+    if not path.is_file():
+        raise click.ClickException(f"{parts} has no record of {board.part_id}")
+    return look_up_board_id(document, _read_json(path), board_id)
+
+
 @main.command("firmware-plan")
 @click.argument("manifest", type=click.Path(exists=True, dir_okay=False))
-@click.option("--board-id", required=True, help="Arduino board id: vendor:architecture:board")
+@click.option(
+    "--board-id",
+    help="Arduino board id: vendor:architecture:board. Needed without --parts, and with it "
+    "when the board's record does not list exactly one",
+)
+@click.option(
+    "--parts",
+    type=click.Path(exists=True, file_okay=False),
+    help="OpenPartsCore folder to look the board id up in. A --board-id its record does not "
+    "list is refused; leave --parts out to use one anyway",
+)
 @click.option("--work-folder", required=True, help="Folder every path in the plan is under")
-def firmware_plan(manifest, board_id, work_folder):
+def firmware_plan(manifest, board_id, parts, work_folder):
     """
     Print the build plan for a project manifest, as JSON. Runs nothing.
 
     MANIFEST: Path to a project manifest (OpenBuildCore schema version 1)
+
+    With --parts the output also has "board_lookup": where the board id came
+    from, and what to know before relying on it.
     """
-    try:
-        document = json.loads(Path(manifest).read_text(encoding="utf-8"))
-    except ValueError as error:
-        raise click.ClickException(f"{manifest} is not JSON: {error}")
+    if board_id is None and parts is None:
+        raise click.UsageError("Give --board-id, --parts, or both.")
+    document = _read_json(manifest)
     if not isinstance(document, dict):
         raise click.ClickException(f"{manifest} is not a project manifest")
+    lookup = None
     try:
+        if parts is not None:
+            lookup = _look_up_board(document, parts, board_id)
+            board_id = lookup.board_id
         plan = plan_build(document.get("firmware"), board_id, work_folder, document.get("id"))
     except BuildPlanRefused as refused:
         raise click.ClickException(f"refused: {refused}")
-    click.echo(json.dumps(plan.as_dict(), indent=2))
+    output = plan.as_dict()
+    if lookup is not None:
+        output["board_lookup"] = lookup.as_dict()
+    click.echo(json.dumps(output, indent=2))
 
 
 @main.command("bus-scan-plan")
