@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Board id lookup
+
+- `accelerapp.firmware.board_lookup`: finds the Arduino board id of a project's
+  board in that board's OpenPartsCore record. When the record lists several and
+  none was given, it names them all and picks none. A given id that is not among
+  the listed ones is refused; when the record lists none, it is used and a note
+  says so. When the ids are from another core version than the manifest pins, a
+  note says so.
+- `accelerapp firmware-plan --parts FOLDER`: looks the id up in an OpenPartsCore
+  folder. `--board-id` is now needed only without `--parts`, or when the record
+  does not list exactly one id. Without `--parts` the plan is as before.
+
 ### Added - Bus scan check
 
 - `firmware/test_sketches/bus_scan_qtpy_esp32s3`: a test sketch for the Adafruit

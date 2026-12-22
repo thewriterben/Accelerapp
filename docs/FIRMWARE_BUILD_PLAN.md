@@ -5,11 +5,13 @@ It is the first slice of the studio's firmware build tool (OBC Master,
 `docs/electronics-design-studio/PLAN.md`, section 13 and row A7).
 
 It opens no file, starts no program and uses no network. Text goes in, data
-comes out. On 2026-12-21 a script outside this package followed its plans for one
+comes out. `accelerapp.firmware.board_lookup`, which finds a project's Arduino
+board id, is the same. The `firmware-plan` command reads the files for both. On
+2026-12-21 a script outside this package followed `build_plan`'s plans for one
 sketch and two boards, with `arduino-cli` 1.4.1 and the ESP32 core 4.0.0, and
 both compiled (see "What has been tried"). No other core, no library and no
-upload has been tried. What is not marked as tried comes from the 1.4 manual (see
-"Sources").
+upload has been tried. What this document says about `arduino-cli` and does not
+mark as tried comes from the 1.4 manual (see "Sources").
 
 ## What it gives
 
@@ -18,23 +20,33 @@ upload has been tried. What is not marked as tried comes from the 1.4 manual (se
 | `plan_build(firmware, board_id, work_folder, project_id)` | A `BuildPlan`: the text of an `arduino-cli` configuration file and where to write it, the compile call as a list of arguments, the environment to run it in, the folders for the source, for its copy and for the binaries, the package index address if one is known, and the core and each library the build needs, by version |
 | `plan_bus_scan(board_id, work_folder)` | The same, for the bus scan test sketch this package carries (`BUS_SCAN.md`) |
 | `flash_command(board_id, port, binary_path, work_folder, project_id)` | The upload call as a list of arguments, for display. Nothing executes it |
+| `board_of(manifest)` | The board the manifest's firmware is for: its line of the bill of materials and that line's part. In `board_lookup` |
+| `look_up_board_id(manifest, record, board_id)` | A `BoardLookup`: the board id to build for, whether the record or the caller chose it, the name and core version the record gives, and notes to read before relying on it (decision 3). In `board_lookup` |
 | `display_lines(arguments)` | The same list, one argument per line, each in single quotes |
 
 `firmware-plan` and `bus-scan-plan` print a plan as JSON. `flash-command` prints
 the upload call:
 
 ```
+accelerapp firmware-plan MANIFEST --parts FOLDER --work-folder FOLDER
+accelerapp firmware-plan MANIFEST --parts FOLDER --board-id ID --work-folder FOLDER
 accelerapp firmware-plan MANIFEST --board-id ID --work-folder FOLDER
 accelerapp bus-scan-plan --board-id ID --work-folder FOLDER
 accelerapp flash-command --board-id ID --port COMn --binary-path FOLDER --work-folder FOLDER --project-id ID
 ```
 
-`firmware-plan` reads the manifest's `firmware` block and its `id`, and nothing
-else. The manifest's `name` is display text and is not read.
+`--parts` is an OpenPartsCore folder. With it, the command looks the board id up
+in the board's record, `data/boards/<board>.json`, and the output has one more
+key, `board_lookup`. Without it, `--board-id` is needed and no record is read.
 
-`firmware` is `null` in every project manifest in OpenBuildCore as read on
-2026-12-16 (eleven files, `data/projects/env-monitor-modules.json` among them).
-For those the answer is a refusal: "the manifest has no firmware block".
+`firmware-plan` uses the manifest's `firmware` block and its `id`, and with
+`--parts` its bill of materials (`bom`) too. The manifest's `name` is display
+text and is not used.
+
+No project manifest in OpenBuildCore has a firmware block, as read on 2026-12-21
+(eleven files): `firmware` is `null` in three, `data/projects/env-monitor-modules.json`
+among them, and the other eight leave it out. For all of them the answer is a
+refusal: "the manifest has no firmware block".
 
 ## Where things go
 
@@ -66,6 +78,9 @@ Each refusal is a `BuildPlanRefused` whose `field` names the input.
 | Work folder | A drive letter, a colon, and one to twelve folder names separated by single backslashes; each name up to 64 of letters, digits, dot, underscore and hyphen, starting with a letter or digit and not ending in a dot; no space (decision 14); 120 characters in all; no Windows device name; and the drive rule below | This module |
 | Port | `COM1` to `COM999`, ASCII digits, no leading zero | The studio plan's `^COM\d+$`, made stricter (decision 7) |
 | Board id | `vendor:architecture:board`, the first two parts as `$defs/core`, the third up to 64 of letters, digits, underscore, hyphen and dot. A fourth part (board options) is refused. In `plan_build` its first two parts must be the manifest's core | `$defs/core` for two parts; this module for the third |
+| Board, for the lookup | `firmware.board` is on exactly one line of the bill of materials, and that line's part is `boards/` and a name of 1 to 64 lower-case letters, digits, dot, underscore and hyphen that starts with a letter or digit and is no Windows device name | `$defs/ref`, `$defs/part_id`; this module for the device names |
+| Board record, for the lookup | The record of that part. If it has an `arduino` block: a core version, and at least one board id, each in the form above and listed once, with a printable name of up to 200 characters and, when there are several ids, a printable text that tells it apart. At least one id is of the manifest's core | OpenPartsCore's `schema/part.schema.json`; this module for "printable" and the last sentence |
+| Board id, for the lookup | One the record lists, or any when it lists none. It may be left out when the record lists exactly one | Decision 3 |
 | Project id | 1 to 64 lower-case letters, digits and hyphens; not `bus-scan` in `plan_build` | `$defs/id`; this module for `bus-scan` |
 | Sketch | A relative path of up to eight names, ending in a folder name or a `.ino` file, 255 characters | `$defs/path` and `firmware.sketch` |
 | Core | `name` as `vendor:architecture`, `version` two to four numbers | `$defs/core`, `$defs/version` |
@@ -123,14 +138,29 @@ Each is cheap to change while no build tool depends on it.
    installed is what the plan pins, before it compiles. To reverse: generate a
    `sketch.yaml` from `BuildPlan.pins` and pass `--profile`.
 
-3. **The board id is a required input.** The studio plan says "a board id from
-   the registry". No registry read holds one: Accelerapp's
-   `hardware/registry.json` (75 boards) has no such field, and neither does
-   OpenPartsCore. The manifest's `firmware.board` is a line of the bill of
-   materials (`U1`), not an Arduino board id. `TODO(source)`: a cited table
-   from a registry board to its Arduino board id. Until it exists the caller
-   supplies the id, and this module checks its shape and that it belongs to the
-   manifest's core.
+3. **The board id comes from OpenPartsCore's record of the board, or from the
+   caller.** The studio plan says "a board id from the registry". The manifest's
+   `firmware.board` is a line of the bill of materials (`U1`), not an Arduino
+   board id. That line's part has a record in OpenPartsCore, and since its
+   ADR-0011 a board's record may list the ids an Arduino core gives that board.
+   Nineteen of its 71 board records do, all from the ESP32 core 4.0.0. A record
+   that lists none means only that no id is known.
+
+   Benji chose these on 2026-12-21:
+
+   - **Several ids and none given: refused, and each is named with what tells it
+     apart.** Two versions of one board can have different ids, and no record
+     says which one is on the bench. There is no default.
+   - **An id the record does not list: refused, and the listed ones are named.**
+     To use one anyway, leave `--parts` out. The id is then checked only for its
+     shape and for belonging to the manifest's core.
+   - **The record's ids are from another core version than the manifest pins:
+     used, and `board_lookup.notes` says so.** Nothing here checks that the
+     pinned version has the id.
+
+   When the record lists no id, the caller's is used and a note says that it was
+   not checked against the record. `plan_build` itself still takes the id as an
+   input and does not know where it came from.
 
 4. **A package index address only from a fixed table in code.** The table has
    one entry, the address Espressif's documentation gives for `esp32:esp32`. It
@@ -204,8 +234,9 @@ Each is cheap to change while no build tool depends on it.
     board's build failed at the link step under a folder named `plan check`: "is
     not recognized as an internal or external command". The same build in
     `plan-check` passed. The likely cause is how the core starts its
-    `tools\configure_link_libs.cmd`; that was not proved. The rule holds for every core, because the work folder is
-    a free choice and one rule is easier to keep than one for each core.
+    `tools\configure_link_libs.cmd`; that was not proved. The rule holds for
+    every core, because the work folder is a free choice and one rule is easier
+    to keep than one for each core.
 
 ## What has been tried
 
@@ -233,7 +264,10 @@ board ids in `BUS_SCAN.md`:
 
 ## What a real build still needs
 
-This is for a project's own firmware. The bus scan sketch needs none of it.
+This is for a project's own firmware. The bus scan sketch needs only
+`arduino-cli` (item 2) and, from item 3, the core with its index and tools: it
+has no manifest and no library, its two board ids are in `BUS_SCAN.md`, and its
+source is in this repository.
 
 1. **A manifest with a firmware block.** None has one, so no core, library or
    version is named anywhere, and no file to download can be listed yet.
@@ -247,8 +281,10 @@ This is for a project's own firmware. The bus scan sketch needs none of it.
 3. **The package index, the core's archive, its tools and each library's
    archive.** Their names, sources and sizes follow from the manifest's pins
    and the index, and none can be stated before item 1.
-4. **The board id**, and the index address if the core is not `esp32:esp32`
-   (decisions 3 and 4).
+4. **The board id**, when the board's record lists none or several, and the index
+   address if the core is not `esp32:esp32` (decisions 3 and 4). Of the eleven
+   projects, only `env-monitor-modules` has a board whose record lists ids, and
+   it lists two.
 5. **The pinned source**, fetched and checked against `firmware.source.sha256`,
    put under `source`.
 
@@ -285,6 +321,8 @@ This is for a project's own firmware. The bus scan sketch needs none of it.
   their defaults, and the `compile` and `upload` commands, under
   `https://arduino.github.io/arduino-cli/1.4/`.
 - OpenBuildCore `schema/project.v1.schema.json` and `data/projects/*.json`, at
-  its main on 2026-12-16.
+  its main on 2026-12-16, and again on 2026-12-21 (`ddf32fb3`).
+- OpenPartsCore `schema/part.schema.json`, `data/boards/*.json` and ADR-0011 in
+  its `DECISIONS.md`, at its main on 2026-12-21 (`46ad237e`).
 - OBC Master `docs/electronics-design-studio/PLAN.md`, section 13, row A7,
   OD-10 and OD-17, at `a6fcb03`.

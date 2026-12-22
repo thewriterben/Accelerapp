@@ -59,7 +59,7 @@ LEADING_DASH = [
 def firmware(**changes):
     """A ``firmware`` block with the nine keys ``$defs/firmware`` requires.
 
-    This module reads ``framework``, ``sketch``, ``core`` and ``libraries``;
+    ``build_plan`` reads ``framework``, ``sketch``, ``core`` and ``libraries``;
     the other five hold placeholders.
     """
     block = {

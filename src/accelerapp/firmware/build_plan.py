@@ -80,7 +80,8 @@ _DEVICE_NAMES = frozenset(
     + [f"LPT{n}" for n in range(1, 10)]
 )
 
-#: The keys ``$defs/firmware`` allows. This module reads the first four.
+#: The keys ``$defs/firmware`` allows. This module reads the first four, and
+#: :mod:`.board_lookup` reads ``board``.
 _FIRMWARE_KEYS = frozenset(
     [
         "framework",
@@ -294,8 +295,7 @@ def _check_project_id(project_id: Any) -> str:
     return value
 
 
-def _check_board_id(board_id: Any) -> str:
-    field = "board_id"
+def _check_board_id(board_id: Any, field: str = "board_id") -> str:
     value = _text(field, board_id)
     parts = value.split(":")
     if (
@@ -516,9 +516,14 @@ def plan_bus_scan(board_id: Any, work_folder: Any) -> BuildPlan:
     return _plan(firmware, board, work_folder, BUS_SCAN_PROJECT_ID)
 
 
-def _plan(firmware: Any, board_id: Any, work_folder: Any, project_id: Any) -> BuildPlan:
+def _firmware_block(firmware: Any) -> Mapping[str, Any]:
     if not isinstance(firmware, Mapping):
         raise BuildPlanRefused("firmware", "the manifest has no firmware block")
+    return firmware
+
+
+def _plan(firmware: Any, board_id: Any, work_folder: Any, project_id: Any) -> BuildPlan:
+    firmware = _firmware_block(firmware)
     unknown = sorted(str(key) for key in firmware if key not in _FIRMWARE_KEYS)
     if unknown:
         raise BuildPlanRefused("firmware", f"has a key this tool does not know: {_shown(unknown)}")
