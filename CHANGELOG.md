@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Firmware build of a project
+
+- `accelerapp firmware-build MANIFEST`: compiles the sketch that a manifest's firmware
+  block names, when this package carries it, and saves the same kind of record as
+  `bus-scan-build`. `env_monitor_modules` is the only one so far. It refuses a
+  `source`, a secret, a library, and any core or board id but those of the bus scan.
+  It flashes nothing, and `flash-command` still answers only for `bus-scan`.
+- `accelerapp.firmware.build_run.build_project`: the function behind it.
+  `docs/FIRMWARE_BUILD_PLAN.md` has the rest.
+
+### Changed - One installed core for every project
+
+- Every project that pins one version of a core now uses one installed copy, in
+  `core\<core>-<version>` in the work folder, for example
+  `core\esp32-esp32-4.0.0`. Before, each project had its own in
+  `projects\<id>\data`: move that folder, then build again. `flash-command` refuses
+  a record made before this.
+- `accelerapp bus-scan-build`: refuses a work folder without the core's folder before
+  it starts `arduino-cli`, which makes that folder when it is missing.
+
 ### Added - Readings of env-monitor-modules
 
 - `src/accelerapp/firmware/project_sketches/env_monitor_modules`: a sketch that
@@ -31,9 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   any project but `bus-scan`. After the call it prints a reference to the program,
   with its SHA-256, in the form Oh-Ben-Claw's build record takes.
 - `accelerapp bus-scan-build` and `accelerapp flash-command` refuse anything in
-  `user` (the build did so before), anything beside the core's folder, and a
-  `platform.txt` in `data\packages`. `arduino-cli` can take files from those places
-  instead of the installed core's own.
+  `user` (the build did so before), anything beside the folder of the core's version,
+  and a `platform.txt` in the core's `packages`. `arduino-cli` can take files from
+  those places instead of the installed core's own.
 - `accelerapp bus-scan-build`: its record also has `format`, and `upload_files` for
   the files outside the output folder that an upload uses: the configuration file
   and two from the core. `flash-command` refuses an older record, so build again. A

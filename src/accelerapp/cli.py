@@ -4,6 +4,7 @@ Command-line interface for Accelerapp.
 
 import hashlib
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 import click
@@ -17,7 +18,12 @@ from .firmware.build_plan import (
     plan_build,
     plan_bus_scan,
 )
-from .firmware.build_run import BuildFailed, build_bus_scan, checked_flash_command
+from .firmware.build_run import (
+    BuildFailed,
+    build_bus_scan,
+    build_project,
+    checked_flash_command,
+)
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
 from .firmware.bus_scan_result import ResultNotSaved, check_new_file, result_bytes, save_result
 from .firmware.readings import MAX_CAPTURE as MAX_READINGS_CAPTURE
@@ -193,19 +199,48 @@ def _look_up_board(document, parts, board_id):
     return look_up_board_id(document, _read_json(path), board_id)
 
 
+def _project_options(command):
+    """A project manifest, and the two ways to say which board id it is for."""
+    for option in (
+        click.option(
+            "--parts",
+            type=click.Path(exists=True, file_okay=False),
+            help="OpenPartsCore folder to look the board id up in. A --board-id its record "
+            "does not list is refused; leave --parts out to use one anyway",
+        ),
+        click.option(
+            "--board-id",
+            help="Arduino board id: vendor:architecture:board. Needed without --parts, and "
+            "with it when the board's record does not list exactly one",
+        ),
+        click.argument("manifest", type=click.Path(exists=True, dir_okay=False)),
+    ):
+        command = option(command)
+    return command
+
+
+def _project(manifest, board_id, parts):
+    """The manifest, the board id to build for, and its lookup when there was one."""
+    if board_id is None and parts is None:
+        raise click.UsageError("Give --board-id, --parts, or both.")
+    document = _read_json(manifest)
+    if not isinstance(document, dict):
+        raise click.ClickException(f"{manifest} is not a project manifest")
+    if parts is None:
+        return document, board_id, None
+    lookup = _look_up_board(document, parts, board_id)
+    return document, lookup.board_id, lookup
+
+
+def _echo_project(output, lookup):
+    """Print a plan or a record as JSON, with the board id's lookup when there was one."""
+    if lookup is not None:
+        output["board_lookup"] = lookup.as_dict()
+    click.echo(json.dumps(output, indent=2))
+
+
 @main.command("firmware-plan")
-@click.argument("manifest", type=click.Path(exists=True, dir_okay=False))
-@click.option(
-    "--board-id",
-    help="Arduino board id: vendor:architecture:board. Needed without --parts, and with it "
-    "when the board's record does not list exactly one",
-)
-@click.option(
-    "--parts",
-    type=click.Path(exists=True, file_okay=False),
-    help="OpenPartsCore folder to look the board id up in. A --board-id its record does not "
-    "list is refused; leave --parts out to use one anyway",
-)
+@_project_options
 @click.option("--work-folder", required=True, help="Folder every path in the plan is under")
 def firmware_plan(manifest, board_id, parts, work_folder):
     """
@@ -216,23 +251,12 @@ def firmware_plan(manifest, board_id, parts, work_folder):
     With --parts the output also has "board_lookup": where the board id came
     from, and what to know before relying on it.
     """
-    if board_id is None and parts is None:
-        raise click.UsageError("Give --board-id, --parts, or both.")
-    document = _read_json(manifest)
-    if not isinstance(document, dict):
-        raise click.ClickException(f"{manifest} is not a project manifest")
-    lookup = None
     try:
-        if parts is not None:
-            lookup = _look_up_board(document, parts, board_id)
-            board_id = lookup.board_id
+        document, board_id, lookup = _project(manifest, board_id, parts)
         plan = plan_build(document.get("firmware"), board_id, work_folder, document.get("id"))
     except BuildPlanRefused as refused:
         raise click.ClickException(f"refused: {refused}")
-    output = plan.as_dict()
-    if lookup is not None:
-        output["board_lookup"] = lookup.as_dict()
-    click.echo(json.dumps(output, indent=2))
+    _echo_project(plan.as_dict(), lookup)
 
 
 @main.command("bus-scan-plan")
@@ -249,6 +273,46 @@ def bus_scan_plan(board_id, work_folder):
     click.echo(json.dumps(plan.as_dict(), indent=2))
 
 
+@contextmanager
+def _build_errors():
+    """End the command with what was refused or what failed."""
+    try:
+        yield
+    except BuildPlanRefused as refused:
+        raise click.ClickException(f"refused: {refused}")
+    except BuildFailed as failed:
+        raise click.ClickException(str(failed))
+    except OSError as error:
+        raise click.ClickException(f"a file could not be read, written or deleted: {error}")
+
+
+@main.command("firmware-build")
+@_project_options
+@click.option("--work-folder", required=True, help="Folder every path in the plan is under")
+@click.option("--arduino-cli", required=True, help="Full path of arduino-cli.exe")
+def firmware_build(manifest, board_id, parts, work_folder, arduino_cli):
+    """
+    Compile a project's sketch, and print a record of the build as JSON.
+
+    MANIFEST: Path to a project manifest (OpenBuildCore schema version 1)
+
+    Builds only a sketch this package carries: the manifest's firmware.sketch
+    is its name, and firmware.source is null. Runs arduino-cli with its
+    downloads blocked. The core must already be installed in the plan's data
+    folder. Replaces this project's last build in the work folder. Flashes
+    nothing.
+
+    With --parts the output also has "board_lookup", as firmware-plan's has.
+    The saved record does not.
+    """
+    with _build_errors():
+        document, board_id, lookup = _project(manifest, board_id, parts)
+        record = build_project(
+            document.get("firmware"), board_id, work_folder, document.get("id"), arduino_cli
+        )
+    _echo_project(record.as_dict(), lookup)
+
+
 @main.command("bus-scan-build")
 @click.option("--board-id", required=True, help="Arduino board id: vendor:architecture:board")
 @click.option("--work-folder", required=True, help="Folder every path in the plan is under")
@@ -261,14 +325,8 @@ def bus_scan_build(board_id, work_folder, arduino_cli):
     installed in the plan's data folder. Replaces the last build of this sketch
     in the work folder. Flashes nothing.
     """
-    try:
+    with _build_errors():
         record = build_bus_scan(board_id, work_folder, arduino_cli)
-    except BuildPlanRefused as refused:
-        raise click.ClickException(f"refused: {refused}")
-    except BuildFailed as failed:
-        raise click.ClickException(str(failed))
-    except OSError as error:
-        raise click.ClickException(f"a file could not be read, written or deleted: {error}")
     click.echo(json.dumps(record.as_dict(), indent=2))
 
 

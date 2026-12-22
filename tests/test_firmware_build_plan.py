@@ -320,6 +320,38 @@ class TestBusScanPlan:
         assert command[-1] == plan.output_folder
 
 
+class TestDataFolder:
+    """The folder of the installed core: one for every plan that pins that version."""
+
+    def of(self, plan):
+        return yaml.safe_load(plan.config_text)["directories"]["data"]
+
+    def test_every_project_and_the_bus_scan_share_one(self):
+        board = TestBusScanPlan.BOARDS[0]
+        block = firmware(core={"name": "esp32:esp32", "version": "4.0.0"})
+        plans = [plan_build(block, board, WORK, name) for name in (PROJECT, "another-project")]
+        folders = [self.of(plan) for plan in (*plans, plan_bus_scan(board, WORK))]
+        assert folders == 3 * [WORK + "\\core\\esp32-esp32-4.0.0"]
+
+    def test_another_core_or_version_has_another(self):
+        cores = [
+            ("examplevendor:examplearch", "1.2.3"),
+            ("examplevendor:examplearch", "1.2.4"),
+            ("examplevendor:otherarch", "1.2.3"),
+            ("othervendor:examplearch", "1.2.3"),
+        ]
+        folders = []
+        for name, version in cores:
+            block = firmware(core={"name": name, "version": version})
+            folders.append(self.of(plan_build(block, name + ":exampleboard", WORK, PROJECT)))
+        assert folders == [
+            WORK + "\\core\\examplevendor-examplearch-1.2.3",
+            WORK + "\\core\\examplevendor-examplearch-1.2.4",
+            WORK + "\\core\\examplevendor-otherarch-1.2.3",
+            WORK + "\\core\\othervendor-examplearch-1.2.3",
+        ]
+
+
 class TestFlashCommand:
     def test_upload_call(self):
         assert flash_command(BOARD, PORT, OUT, WORK, PROJECT) == [
@@ -1131,12 +1163,13 @@ class TestCommands:
             arguments.append(name + "=" + value)
         return CliRunner().invoke(main, arguments)
 
-    def test_a_project_this_tool_cannot_build_is_refused(self):
+    def test_only_the_bus_scan_is_given_an_upload_call(self):
         result = self.flash()
         assert result.exit_code != 0
-        assert "refused: project_id: this tool builds only 'bus-scan'" in result.output
-        assert "'arduino-cli'" not in result.output
-        assert "upload" not in result.output
+        assert result.output == (
+            "Error: refused: project_id: an upload call is given only for 'bus-scan' so far, "
+            "not for 'example-project'\n"
+        )
 
     def test_a_device_string_holding_a_command_is_refused(self):
         result = self.flash(**{"--port": "COM3; calc"})
