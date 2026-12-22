@@ -11,7 +11,8 @@
 //   other-part   a part on 0x77 with another chip id
 //   breaks-off   a sensor whose exchange fails when the reading is fetched
 //   no-start     a sensor that takes its settings and never measures
-//   too-slow     a sensor that is still measuring when it is read
+//   too-slow     a sensor that is still measuring when it is read, and has done
+//                only its temperature
 //   at-0x80000   a sensor whose true temperature equals its value after a reset
 //   too-hot      a sensor that reads beyond its range
 //   bus-off      the board cannot start the bus
@@ -69,7 +70,9 @@ static void measured() {
   readyAt = -1;
   registers[0xF3] = 0;
   const uint32_t temperature = sensor == "at-0x80000" ? 0x80000 : sensor == "too-hot" ? 0xFFFF0 : 519888;
-  put(0xF7, 415148, temperature, 23040);
+  // A quantity whose oversampling is not set is not measured.
+  put(0xF7, registers[0xF4] & 0x1C ? 415148 : 0x80000, registers[0xF4] & 0xE0 ? temperature : 0x80000,
+      registers[0xF2] & 0x07 ? 23040 : 0x8000);
 }
 
 static bool answers(uint8_t address) {
@@ -104,6 +107,7 @@ uint8_t HostWire::endTransmission(bool stop) {
     if (sent[i] == 0xF4 && (sent[i + 1] & 3) == 1) {  // measure once
       registers[0xF4] &= 0xFC;
       if (sensor == "no-start") continue;
+      if (sensor == "too-slow") put(0xF7, 0x80000, 519888, 0x8000);
       readyAt = clockMicroseconds + (sensor == "too-slow" ? 1000000 : 9000);
       registers[0xF3] = 0x08;
     }
