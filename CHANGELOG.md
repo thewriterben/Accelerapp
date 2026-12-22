@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Readings of env-monitor-modules
+
+- `src/accelerapp/firmware/project_sketches/env_monitor_modules`: a sketch that
+  prints the temperature, humidity and pressure from a BME280 breakout on an Adafruit
+  QT Py ESP32-S3, or why there is no reading. Every line names the build that
+  printed it. It compiles, and no board has run it. Bosch's driver 3.5.1
+  (BSD-3-Clause) is copied in unchanged.
+- `accelerapp readings-check CAPTURE`: checks the last run in a saved serial log of
+  that sketch. It fails when a try gave no reading, when a reading is at an end of
+  what the sensor can report, when it is outside a range given with `--temperature`,
+  `--humidity` or `--pressure`, when `--elf` is another build than the one that
+  printed the run, and when the log has no whole line of the sketch.
+- `accelerapp.firmware.readings`: the module behind it. `docs/READINGS_CHECK.md` has
+  the rest.
+
 ### Changed - Upload command checked against the build
 
 - `accelerapp flash-command`: prints the upload call only when the output folder,
