@@ -6,8 +6,10 @@ follows such a plan: it checks, compiles and hashes. It never installs a core,
 never flashes a board, and blocks ``arduino-cli``'s own downloads.
 
 :func:`build_bus_scan` is the one build there is today, the bus scan test sketch
-this package carries. ``docs/FIRMWARE_BUILD_PLAN.md``, "Running a build", says
-what is checked, what is deleted and what is not checked.
+this package carries. :func:`checked_flash_command` gives the upload call for it,
+once its files match its record. ``docs/FIRMWARE_BUILD_PLAN.md``, "Running a build"
+and "The upload call", says what is checked, what is deleted and what is not
+checked.
 """
 
 from __future__ import annotations
@@ -18,18 +20,21 @@ import os
 import shutil
 import stat
 import subprocess
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Mapping, Sequence, Tuple
 
 import yaml
 
 from .build_plan import (
+    BUS_SCAN_PROJECT_ID,
     BUS_SCAN_SKETCH,
     PROGRAM,
     BuildPlan,
     BuildPlanRefused,
     Pin,
+    _shown,
+    flash_command,
     plan_bus_scan,
 )
 
@@ -43,8 +48,13 @@ TRIED_VERSION = "1.4.1"
 BLOCKED_PROXY = "http://127.0.0.1:9"
 
 RECORD_NAME = "build-record.json"
+#: Marks a record :func:`checked_flash_command` can read. A record that means
+#: something else gets another number.
+RECORD_FORMAT = "accelerapp-build-record/1"
 LOG_NAME = "compile.log"
 _LOCK_NAME = "building"
+#: ``arduino-cli`` calls the program by the sketch's name and this.
+_BINARY_SUFFIX = ".ino.bin"
 #: ``IO_REPARSE_TAG_MOUNT_POINT``. Python has the name on Windows only.
 _JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 
@@ -85,12 +95,16 @@ class BuildRecord:
     environment: Mapping[str, str]
     source_files: Tuple[FileHash, ...]
     output_files: Tuple[FileHash, ...]
+    #: What an upload uses from outside the output folder, by its path under
+    #: ``run_in``. See :func:`_upload_paths`.
+    upload_files: Tuple[FileHash, ...]
     log_path: str
     notes: Tuple[str, ...]
 
     def as_dict(self) -> Dict[str, Any]:
         """The record as plain data, ready for JSON."""
         return {
+            "format": RECORD_FORMAT,
             "project_id": self.plan.project_id,
             "board_id": self.plan.board_id,
             "arduino_cli": {
@@ -105,6 +119,7 @@ class BuildRecord:
             "source_files": [vars(entry) for entry in self.source_files],
             "output_folder": self.plan.output_folder,
             "output_files": [vars(entry) for entry in self.output_files],
+            "upload_files": [vars(entry) for entry in self.upload_files],
             "log_path": self.log_path,
             "notes": list(self.notes),
         }
@@ -125,11 +140,37 @@ def build_bus_scan(board_id: Any, work_folder: Any, program: Any) -> BuildRecord
     Raises:
         BuildPlanRefused: for an input, a folder or an installed core that fails
             its check. An earlier build's record and output files are still there.
-        BuildFailed: when ``arduino-cli`` fails or leaves no file.
+        BuildFailed: when ``arduino-cli`` fails or leaves no program.
         OSError: when a file cannot be read, written or deleted.
     """
     sketch = Path(__file__).parent / "test_sketches" / BUS_SCAN_SKETCH
     return _run(plan_bus_scan(board_id, work_folder), sketch, program)
+
+
+def checked_flash_command(
+    board_id: Any, port: Any, binary_path: Any, work_folder: Any, project_id: Any
+) -> Tuple[List[str], Dict[str, str]]:
+    """The upload call for the last build, and a build record's reference to its program.
+
+    Takes what :func:`.build_plan.flash_command` takes, and also compares the
+    files with the record :func:`build_bus_scan` left. That says what they are
+    now. Nothing keeps them so until the upload. Nothing is run or written.
+
+    Raises:
+        BuildPlanRefused: for an input that fails its check, when there is no
+            finished build for this board, when a file of it, or another file an
+            upload uses, is not what it was at the build, and when something is
+            where files can be taken from instead of the installed core's own.
+        OSError: when a file cannot be read.
+    """
+    arguments = flash_command(board_id, port, binary_path, work_folder, project_id)
+    if project_id != BUS_SCAN_PROJECT_ID:
+        raise BuildPlanRefused(
+            "project_id",
+            f"this tool builds only {BUS_SCAN_PROJECT_ID!r}, so it has no build of {project_id!r}",
+        )
+    program = _check_build(plan_bus_scan(board_id, work_folder), BUS_SCAN_SKETCH + _BINARY_SUFFIX)
+    return arguments, {"kind": "firmware", "id": program.path, "sha256": program.sha256}
 
 
 def _check_program(program: Any) -> str:
@@ -219,17 +260,43 @@ def _answer(program: str, words: Sequence[str], plan: BuildPlan, env: Mapping[st
     return answer
 
 
-def _check_installed(plan: BuildPlan, user_folder: str, answer: Mapping[str, Any]) -> Pin:
+def _core_folder(plan: BuildPlan) -> str:
+    """The folder of the core the plan pins, when it is installed."""
+    data = yaml.safe_load(plan.config_text)["directories"]["data"]
+    core = plan.pins[0]
+    vendor, architecture = core.name.split(":")
+    return os.path.join(data, "packages", vendor, "hardware", architecture, core.version)
+
+
+def _refuse_overrides(plan: BuildPlan) -> None:
+    """Refuse anything where files can be taken from instead of the installed core's.
+
+    ``arduino-cli`` 1.4.1 also looks in the user folder, beside the core, and for a
+    ``platform.txt`` in the packages folder, whose settings override those of every
+    core. "core list" can go on giving the installed core's version with any of them
+    there. Not all of it would be used (an older core is not), but nothing belongs
+    there, so all of it is refused.
+    """
+    directories = yaml.safe_load(plan.config_text)["directories"]
+    core = _core_folder(plan)
+    paths = [os.path.join(directories["data"], "packages", "platform.txt")]
+    for folder in (directories["user"], os.path.dirname(core)):
+        if os.path.isdir(folder):
+            paths += [os.path.join(folder, name) for name in sorted(os.listdir(folder))]
+    for path in paths:
+        if path != core and os.path.exists(path):
+            raise BuildPlanRefused(
+                "installed",
+                f"{path} is not in the plan, and arduino-cli may use it in place of the "
+                "installed core's own files. Move it away",
+            )
+
+
+def _check_installed(plan: BuildPlan, answer: Mapping[str, Any]) -> Pin:
     """The installed core, when it is exactly what the plan pins."""
     field = "installed"
     if len(plan.pins) != 1 or plan.pins[0].kind != "core":
         raise BuildPlanRefused("pins", "this tool builds with one core and no library")
-    # A core or library put here by hand is used in place of the installed one,
-    # and "core list" goes on giving the installed one's version.
-    if os.path.isdir(user_folder) and os.listdir(user_folder):
-        raise BuildPlanRefused(
-            field, f"{user_folder} is not empty, and what is in it is not in the plan"
-        )
     core = plan.pins[0]
     platforms = answer.get("platforms") or []
     if not isinstance(platforms, list) or not all(isinstance(one, dict) for one in platforms):
@@ -241,6 +308,7 @@ def _check_installed(plan: BuildPlan, user_folder: str, answer: Mapping[str, Any
             f"the plan needs {core.name} {core.version} and nothing else, and the data folder "
             f"has {', '.join(found) or 'no core'}. This tool installs nothing",
         )
+    _refuse_overrides(plan)
     return core
 
 
@@ -252,15 +320,137 @@ def _sha256(path: str) -> str:
     return digest.hexdigest()
 
 
+def _file(folder: str, path: str) -> FileHash:
+    relative = os.path.relpath(path, folder).replace(os.sep, "/")
+    return FileHash(relative, os.path.getsize(path), _sha256(path))
+
+
 def _files(folder: str) -> Tuple[FileHash, ...]:
     """Every file under a folder, in the order of its path."""
-    found: List[FileHash] = []
-    for parent, _, names in os.walk(folder):
-        for name in names:
-            path = os.path.join(parent, name)
-            relative = os.path.relpath(path, folder).replace(os.sep, "/")
-            found.append(FileHash(relative, os.path.getsize(path), _sha256(path)))
+    found = [
+        _file(folder, os.path.join(parent, name))
+        for parent, _, names in os.walk(folder)
+        for name in names
+    ]
     return tuple(sorted(found, key=lambda entry: entry.path))
+
+
+def _upload_paths(plan: BuildPlan) -> Tuple[str, ...]:
+    """The files an upload uses that are not in the output folder.
+
+    First the configuration file. ``arduino-cli`` 1.4.1 takes one that is missing
+    for an empty one, and then uses its own folders on drive C. The others are
+    the core's, and are sent along with three files of the build.
+
+    The list is the ESP32 core 4.0.0's for :data:`.build_plan.BUS_SCAN_BOARD_IDS`.
+    ``tinyuf2.bin`` comes from the partition option each has when none is given, and
+    other boards send other files. ``arduino-cli board details --show-properties=expanded``
+    prints what is sent, as ``tools.esptool_py.upload.pattern_args``: each address
+    in it has a file after it.
+    """
+    core = _core_folder(plan)
+    board = plan.board_id.split(":")[2]
+    return (
+        plan.config_path,
+        os.path.join(core, "tools", "partitions", "boot_app0.bin"),
+        os.path.join(core, "variants", board, "tinyuf2.bin"),
+    )
+
+
+def _recorded(record: Mapping[str, Any], key: str) -> Dict[str, FileHash]:
+    """The files a record lists, by path. A list that cannot be read has none."""
+    try:
+        files = [FileHash(str(one["path"]), one["size"], one["sha256"]) for one in record[key]]
+    except (KeyError, TypeError):
+        files = []
+    return {entry.path: entry for entry in files}
+
+
+def _check_build(plan: BuildPlan, program: str) -> FileHash:
+    """The last build's program, when every file is what the record says it was.
+
+    No path comes from the record. It only says what each file should be.
+    """
+    project = os.path.dirname(plan.config_path)
+    directories = yaml.safe_load(plan.config_text)["directories"]
+    lock = os.path.join(project, _LOCK_NAME)
+    record_path = os.path.join(project, RECORD_NAME)
+    _refuse_links(plan, [project, directories["downloads"]])
+    if os.path.exists(lock):
+        raise _locked(lock)
+
+    def refusal(what: str) -> BuildPlanRefused:
+        return BuildPlanRefused("build_record", f"{what}. Build again")
+
+    try:
+        with open(record_path, "rb") as stream:
+            record = json.loads(stream.read())
+    except FileNotFoundError:
+        raise refusal(f"{record_path} is missing, so nothing says what was built")
+    except (ValueError, RecursionError):
+        record = None
+    if not isinstance(record, dict) or record.get("format") != RECORD_FORMAT:
+        raise refusal(f"{record_path} is not a build record this version can read")
+    core = plan.pins[0]
+    # The record has the folder as it was typed, and Windows takes it in either case.
+    built = {**record, "output_folder": str(record.get("output_folder")).lower()}
+    for key, planned in (
+        ("project_id", plan.project_id),
+        ("board_id", plan.board_id),
+        ("core", {"name": core.name, "version": core.version}),
+        ("output_folder", plan.output_folder.lower()),
+    ):
+        if built.get(key) != planned:
+            raise refusal(
+                f"{record_path} is about another build: its {key} is {_shown(record.get(key))}"
+            )
+
+    noted = _recorded(record, "upload_files")
+
+    def unchanged(path: str, field: str, remedy: str) -> FileHash:
+        if not os.path.isfile(path):
+            raise BuildPlanRefused(field, f"{path} is missing. {remedy}")
+        entry = _file(project, path)
+        if entry != noted.get(entry.path):
+            raise BuildPlanRefused(field, f"{path} has changed since the build. {remedy}")
+        return entry
+
+    config_path, *core_paths = _upload_paths(plan)
+    unchanged(config_path, "build_record", "Build again")
+    # A new build would record the changed file as the right one.
+    sent = [unchanged(path, "installed", "Install the core again") for path in core_paths]
+    _refuse_overrides(plan)
+
+    recorded = _recorded(record, "output_files")
+    expected = dict(recorded)
+    # A finished upload leaves a copy of each file it sent, for the next to compare with.
+    for entry in (*recorded.values(), *sent):
+        stem, suffix = os.path.splitext(os.path.basename(entry.path))
+        copy = f"{stem}_flashed{suffix}"
+        expected.setdefault(copy, replace(entry, path=copy))
+    found = {entry.path: entry for entry in _files(plan.output_folder)}
+    for name in sorted({program, *recorded, *found}):
+        if name not in found:
+            what = "is missing"
+        elif found[name] == expected.get(name):
+            continue
+        else:
+            what = "has changed since the build" if name in recorded else "is not from the build"
+        path = os.path.normpath(os.path.join(plan.output_folder, name))
+        raise refusal(f"{path} {what}")
+    # To find the program, arduino-cli reads the names of folders there as well.
+    for parent, folders, names in os.walk(plan.output_folder):
+        if not folders and not names:
+            raise refusal(f"{parent} is not from the build")
+    return found[program]
+
+
+def _locked(lock: str) -> BuildPlanRefused:
+    return BuildPlanRefused(
+        "work_folder",
+        f"{lock} exists: another build is running here, or one was cut off. "
+        "If none is running, delete that folder",
+    )
 
 
 def _empty(folder: str) -> None:
@@ -289,11 +479,7 @@ def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
     try:
         os.mkdir(lock)
     except FileExistsError:
-        raise BuildPlanRefused(
-            "work_folder",
-            f"{lock} exists: another build is running here, or one was cut off. "
-            "If none is running, delete that folder",
-        )
+        raise _locked(lock)
     try:
         for folder in homes:
             os.makedirs(folder, exist_ok=True)
@@ -302,11 +488,7 @@ def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
             stream.write(yaml.safe_dump(config, default_flow_style=False, sort_keys=True))
         environment = _environment(plan)
         version = str(_answer(program, ["version"], plan, environment).get("VersionString"))
-        core = _check_installed(
-            plan,
-            directories["user"],
-            _answer(program, ["core", "list"], plan, environment),
-        )
+        core = _check_installed(plan, _answer(program, ["core", "list"], plan, environment))
 
         if not os.path.isdir(source):
             shutil.copytree(str(sketch), source)
@@ -317,6 +499,7 @@ def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
                 "build puts the package's own there",
             )
 
+        upload_files = tuple(_file(project, path) for path in _upload_paths(plan))
         # The record goes first, so that none is left beside files it is not about.
         if os.path.exists(record_path):
             os.remove(record_path)
@@ -337,8 +520,11 @@ def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
         if code != 0:
             raise BuildFailed(f"the compile ended with {code}. Its output is in {log_path}")
         output_files = _files(plan.output_folder)
-        if not output_files:
-            raise BuildFailed(f"the compile ended with 0 and left nothing in {plan.output_folder}")
+        binary = sketch.name + _BINARY_SUFFIX
+        if binary not in [entry.path for entry in output_files]:
+            raise BuildFailed(
+                f"the compile ended with 0 and left no {binary} in {plan.output_folder}"
+            )
 
         notes = _NOTES
         if version != TRIED_VERSION:
@@ -353,6 +539,7 @@ def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
             environment=environment,
             source_files=source_files,
             output_files=output_files,
+            upload_files=upload_files,
             log_path=log_path,
             notes=notes,
         )

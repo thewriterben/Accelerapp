@@ -479,6 +479,14 @@ class TestRefusesWorkFolderShape:
     def test_windows_device_names(self, folder):
         refused("work_folder", plan_build, firmware(), BOARD, folder, PROJECT)
 
+    @pytest.mark.parametrize(
+        "name, said", [("NUL", "'NUL' is a"), ("com1.txt", "'com1.txt' begins with a")]
+    )
+    def test_only_a_bare_device_name_is_called_one(self, name, said):
+        with pytest.raises(BuildPlanRefused) as caught:
+            plan_build(firmware(), BOARD, f"A:\\studio\\{name}", PROJECT)
+        assert caught.value.reason == f"{said} Windows device name"
+
 
 class TestRefusesPort:
     @pytest.mark.parametrize(
@@ -1123,12 +1131,12 @@ class TestCommands:
             arguments.append(name + "=" + value)
         return CliRunner().invoke(main, arguments)
 
-    def test_flash_command_prints_one_quoted_argument_per_line(self):
+    def test_a_project_this_tool_cannot_build_is_refused(self):
         result = self.flash()
-        assert result.exit_code == 0, result.output
-        assert result.output.splitlines() == display_lines(
-            flash_command(BOARD, PORT, OUT, WORK, PROJECT)
-        )
+        assert result.exit_code != 0
+        assert "refused: project_id: this tool builds only 'bus-scan'" in result.output
+        assert "'arduino-cli'" not in result.output
+        assert "upload" not in result.output
 
     def test_a_device_string_holding_a_command_is_refused(self):
         result = self.flash(**{"--port": "COM3; calc"})

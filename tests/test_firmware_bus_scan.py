@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from click.testing import CliRunner
 
+from accelerapp import cli
 from accelerapp.cli import main
 from accelerapp.firmware import bus_scan
 from accelerapp.firmware.bus_scan import (
@@ -375,6 +376,15 @@ class TestCommand:
         result = self.run(tmp_path, scan(SENSOR, board="another-board"))
         assert result.exit_code == 2
         assert "cannot be judged" in result.output
+
+    def test_an_interruption_does_not_end_like_a_failed_check(self, tmp_path, monkeypatch):
+        def interrupt(*_):
+            raise KeyboardInterrupt
+
+        monkeypatch.setattr(cli, "check_bus_scan", interrupt)
+        result = self.run(tmp_path, scan(SENSOR))
+        assert result.exit_code == 2
+        assert "interrupted" in result.output
 
     def test_json(self, tmp_path):
         result = self.run(tmp_path, scan(SENSOR, DISPLAY), "--json")

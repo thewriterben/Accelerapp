@@ -13,11 +13,10 @@ from .firmware.board_lookup import board_of, look_up_board_id
 from .firmware.build_plan import (
     BuildPlanRefused,
     display_lines,
-    flash_command,
     plan_build,
     plan_bus_scan,
 )
-from .firmware.build_run import BuildFailed, build_bus_scan
+from .firmware.build_run import BuildFailed, build_bus_scan, checked_flash_command
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
 from .firmware.bus_scan_result import ResultNotSaved, check_new_file, result_bytes, save_result
 
@@ -275,21 +274,43 @@ def bus_scan_build(board_id, work_folder, arduino_cli):
 @click.option("--port", required=True, help="Serial port, COM followed by a number")
 @click.option("--binary-path", required=True, help="The plan's output_folder")
 @click.option("--work-folder", required=True, help="The work folder the plan was made for")
-@click.option("--project-id", required=True, help="The manifest's id")
+@click.option("--project-id", required=True, help="The plan's project_id: bus-scan, so far")
 def flash_command_lines(board_id, port, binary_path, work_folder, project_id):
     """
-    Print the upload command, one quoted argument per line. Runs nothing.
+    Print the upload command for the last build, one quoted argument per line.
+
+    The last line is a build record's reference to the program. Prints neither
+    when a file is missing, was changed or was added since bus-scan-build, or
+    when there is no build. Runs nothing.
     """
     try:
-        arguments = flash_command(board_id, port, binary_path, work_folder, project_id)
+        arguments, reference = checked_flash_command(
+            board_id, port, binary_path, work_folder, project_id
+        )
         lines = display_lines(arguments)
     except BuildPlanRefused as refused:
         raise click.ClickException(f"refused: {refused}")
+    except OSError as error:
+        raise click.ClickException(f"a file could not be read: {error}")
     for line in lines:
         click.echo(line)
+    click.echo(f"build record reference: {json.dumps(reference)}")
 
 
-@main.command("bus-scan-check")
+class _Judgement(click.Command):
+    """A command that ends with 1 to say "failed".
+
+    click ends an interrupted command with 1 as well, which would read as that.
+    """
+
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except KeyboardInterrupt:
+            raise click.UsageError("interrupted")
+
+
+@main.command("bus-scan-check", cls=_Judgement)
 @click.argument("capture", type=click.Path(exists=True, dir_okay=False))
 @click.option(
     "--manifest",
@@ -316,8 +337,8 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
     CAPTURE: Path to the text the bus scan test sketch printed
 
     Ends with 0 when the check passes and 1 when it fails. Ends with 2 when it
-    cannot be judged, when a file cannot be read, and when the result cannot be
-    saved, passed or failed.
+    cannot be judged, when a file cannot be read, when the result cannot be
+    saved, passed or failed, and when it is interrupted.
     """
     if save is not None:
         # Before the files are read and judged. save_result() checks again.

@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Upload command checked against the build
+
+- `accelerapp flash-command`: prints the upload call only when the output folder,
+  the configuration file and the two files sent from the core are as
+  `bus-scan-build` left them. Copies that an upload leaves in the output folder are
+  accepted. It refuses without a finished build, for another board's build, and for
+  any project but `bus-scan`. After the call it prints a reference to the program,
+  with its SHA-256, in the form Oh-Ben-Claw's build record takes.
+- `accelerapp bus-scan-build` and `accelerapp flash-command` refuse anything in
+  `user` (the build did so before), anything beside the core's folder, and a
+  `platform.txt` in `data\packages`. `arduino-cli` can take files from those places
+  instead of the installed core's own.
+- `accelerapp bus-scan-build`: its record also has `format`, and `upload_files` for
+  the files outside the output folder that an upload uses: the configuration file
+  and two from the core. `flash-command` refuses an older record, so build again. A
+  compile that leaves no program is a failure.
+- `accelerapp bus-scan-check`: ends with 2 when it is interrupted. It ended with 1,
+  which means a failed check.
+- A name such as `CON.x` is refused as before, and is now said to begin with a
+  Windows device name, not to be one.
+
 ### Added - Bus scan result file
 
 - `accelerapp bus-scan-check --save FILE`: keeps the result in a new JSON file

@@ -12,8 +12,9 @@ board id, is the same. The `firmware-plan` command reads the files for both.
 
 One sketch has been compiled for two boards, with `arduino-cli` 1.4.1 and the
 ESP32 core 4.0.0, all on 2026-12-21 (see "What has been tried"). No other core,
-no library and no upload has been tried. What this document says about `arduino-cli` and does not
-mark as tried comes from the 1.4 manual (see "Sources").
+no library and no upload has been tried. What this document says about
+`arduino-cli` and does not mark as tried comes from the 1.4 manual or the 1.4.1
+source (see "Sources").
 
 ## What it gives
 
@@ -21,14 +22,16 @@ mark as tried comes from the 1.4 manual (see "Sources").
 |---|---|
 | `plan_build(firmware, board_id, work_folder, project_id)` | A `BuildPlan`: the text of an `arduino-cli` configuration file and where to write it, the compile call as a list of arguments, the environment to run it in, the folders for the source, for its copy and for the binaries, the package index address if one is known, and the core and each library the build needs, by version |
 | `plan_bus_scan(board_id, work_folder)` | The same, for the bus scan test sketch this package carries (`BUS_SCAN.md`) |
-| `flash_command(board_id, port, binary_path, work_folder, project_id)` | The upload call as a list of arguments, for display. Nothing executes it |
+| `flash_command(board_id, port, binary_path, work_folder, project_id)` | The upload call as a list of arguments, for display. It checks the text and reads no file. Nothing executes it |
 | `board_of(manifest)` | The board the manifest's firmware is for: its line of the bill of materials and that line's part. In `board_lookup` |
 | `look_up_board_id(manifest, record, board_id)` | A `BoardLookup`: the board id to build for, whether the record or the caller chose it, the name and core version the record gives, and notes to read before relying on it (decision 3). In `board_lookup` |
 | `display_lines(arguments)` | The same list, one argument per line, each in single quotes |
 | `build_bus_scan(board_id, work_folder, program)` | A `BuildRecord`: what was run, with what, and the size and SHA-256 of every file it made. In `build_run`, and the only call here that starts a program |
+| `checked_flash_command(board_id, port, binary_path, work_folder, project_id)` | What `flash_command` returns, and a reference to the program for Oh-Ben-Claw's build record. It refuses when the files are not the ones `build_bus_scan` recorded (see "The upload call"). In `build_run` |
 
 `firmware-plan` and `bus-scan-plan` print a plan as JSON. `bus-scan-build` runs a
-build and prints its record as JSON. `flash-command` prints the upload call:
+build and prints its record as JSON. `flash-command` compares the files with that
+record and prints the upload call:
 
 ```
 accelerapp firmware-plan MANIFEST --parts FOLDER --work-folder FOLDER
@@ -82,13 +85,13 @@ Each refusal is a `BuildPlanRefused` whose `field` names the input.
 
 | Input | Accepted | The rule is from |
 |---|---|---|
-| Work folder | A drive letter, a colon, and one to twelve folder names separated by single backslashes; each name up to 64 of letters, digits, dot, underscore and hyphen, starting with a letter or digit and not ending in a dot; no space (decision 14); 120 characters in all; no Windows device name; and the drive rule below | This module |
+| Work folder | A drive letter, a colon, and one to twelve folder names separated by single backslashes; each name up to 64 of letters, digits, dot, underscore and hyphen, starting with a letter or digit and not ending in a dot; no space (decision 14); 120 characters in all; no name that is a Windows device name, or begins with one and a dot; and the drive rule below | This module |
 | Port | `COM1` to `COM999`, ASCII digits, no leading zero | The studio plan's `^COM\d+$`, made stricter (decision 7) |
 | Board id | `vendor:architecture:board`, the first two parts as `$defs/core`, the third up to 64 of letters, digits, underscore, hyphen and dot. A fourth part (board options) is refused. In `plan_build` its first two parts must be the manifest's core | `$defs/core` for two parts; this module for the third |
-| Board, for the lookup | `firmware.board` is on exactly one line of the bill of materials, and that line's part is `boards/` and a name of 1 to 64 lower-case letters, digits, dot, underscore and hyphen that starts with a letter or digit and is no Windows device name | `$defs/ref`, `$defs/part_id`; this module for the device names |
+| Board, for the lookup | `firmware.board` is on exactly one line of the bill of materials, and that line's part is `boards/` and a name of 1 to 64 lower-case letters, digits, dot, underscore and hyphen that starts with a letter or digit and neither is a Windows device name nor begins with one and a dot | `$defs/ref`, `$defs/part_id`; this module for the device names |
 | Board record, for the lookup | The record of that part. If it has an `arduino` block: a core version, and at least one board id, each in the form above and listed once, with a printable name of up to 200 characters and, when there are several ids, a printable text that tells it apart. At least one id is of the manifest's core | OpenPartsCore's `schema/part.schema.json`; this module for "printable" and the last sentence |
 | Board id, for the lookup | One the record lists, or any when it lists none. It may be left out when the record lists exactly one | Decision 3 |
-| Project id | 1 to 64 lower-case letters, digits and hyphens; not `bus-scan` in `plan_build` | `$defs/id`; this module for `bus-scan` |
+| Project id | 1 to 64 lower-case letters, digits and hyphens; not `bus-scan` in `plan_build`, and only `bus-scan` in `checked_flash_command` | `$defs/id`; this module for `bus-scan` |
 | Sketch | A relative path of up to eight names, ending in a folder name or a `.ino` file, 255 characters | `$defs/path` and `firmware.sketch` |
 | Core | `name` as `vendor:architecture`, `version` two to four numbers | `$defs/core`, `$defs/version` |
 | Library | `name` 1 to 64 of letters, digits, space, dot, underscore and hyphen; `version` two to four numbers; no name twice | `$defs/library_name`, `$defs/version` |
@@ -188,10 +191,12 @@ Decisions 1 to 14 are the planner's. 15 to 18 are `build_run`'s.
    the manual read does not state them. The planner writes nothing, so the only
    path it can truthfully call its own is the folder it named. `binary_path`
    must equal that folder, character for character, and the upload call passes
-   it as `--input-dir`. `build_run` now lists that folder in its record, so a
-   later slice can accept one file from the record and pass `--input-file`. The
-   builds so far left six files there; that is one sketch and one core, not a
-   rule.
+   it as `--input-dir`. `arduino-cli` then finds the program by the names in
+   that folder, so `checked_flash_command` refuses it when anything in it is not
+   from the build. `--input-file` could name the program alone, but an upload
+   with the ESP32 core sends three files of that folder. One name is relied on,
+   `<sketch>.ino.bin`: a compile that does not leave it is a failure. The builds
+   so far left six files there; that is one sketch and one core, not a rule.
 
 7. **The port rule is stricter than `^COM\d+$`.** In Python, `re.match` with
    that pattern accepts `COM3` followed by a newline, and `\d` accepts digits
@@ -306,6 +311,38 @@ each board at least three times:
   named for Arduino or the core. Four of them were `.json` and `.err` files the
   test's own script wrote.
 
+`flash-command` was then run against a new build for each board. No upload was run
+and no serial port was opened:
+
+- It printed the call after each build, in under two seconds, and did so too with
+  the work folder typed in the opposite case.
+- For each board it refused: the other board's id; one changed bit in the program,
+  in the configuration file, in either file that comes from the core and in two
+  `_flashed` copies; the record, the configuration file or either file of the core
+  moved away; a file and an empty folder added to `out`; and a `building` folder.
+- For each board, it and `bus-scan-build` refused each of these: a `4.0.1` folder, a
+  `3.9.9` folder, and a loose `boards.txt` with a `platform.txt`, all beside the
+  core's folder; a `platform.txt` in `data\packages`; and a folder in
+  `user\libraries`. The files were copies of the core's own.
+- It accepted the five copies an upload leaves in `out`, for each board. Which
+  files are sent was asked of `arduino-cli board details` and read with the
+  core's own `tools/flasher.py`, whose copying function then made the copies. The
+  next build deleted them.
+
+What may be used in place of the core was asked of `arduino-cli` itself, with
+`board details` and `core list`:
+
+- Copies of the core's `boards.txt` and `platform.txt` in a `4.0.1` folder beside the
+  core's: used, and the list of cores gave 4.0.1. In a `3.9.9` folder: not used.
+- The same two files loose beside the core's folder: used, and the list still gave
+  4.0.0.
+- A `platform.txt` in `data\packages` with another upload recipe: that recipe was
+  used, and the list still gave 4.0.0.
+
+It was not asked about `user`. The source of 1.4.1 says that it also looks for cores
+in `user\hardware` and for libraries in `user\libraries`, and that a library there
+can win over the core's own.
+
 ## What a real build still needs
 
 This is for a project's own firmware. The bus scan sketch needs only
@@ -355,16 +392,23 @@ a program was started and failed, it is a `BuildFailed`.
    `arduino-cli`'s own downloads fail. Version 1.4.1 ignored the `HTTP_PROXY` and
    `HTTPS_PROXY` variables.
 6. Asks `arduino-cli` for its version and for the installed cores. The one core
-   the plan pins must be installed, at its version, and no other. `user` must be
-   empty: a core or library put there by hand can be used in place of the
-   installed one, and the list of cores still gives the installed one's version.
+   the plan pins must be installed, at its version, and no other. Then it refuses
+   anything in `user`; anything beside the core's folder (`4.0.0` in
+   `data\packages\esp32\hardware\esp32`); and a `platform.txt` in `data\packages`,
+   whose settings override those of every core. `arduino-cli` 1.4.1 can take files
+   from those places instead of that core's own, and its list of cores does not
+   always show it.
 7. Puts the package's sketch in `source` if that is missing. A `source` that
    differs from the package's sketch is refused and left as it is.
-8. **Deletes the last build**: its record, `build`, `out` and `copy`. Then copies
+8. Notes the size and SHA-256 of three files outside `out` that an upload uses:
+   the configuration file and, in the core, `boot_app0.bin` and the board's
+   `tinyuf2.bin`. In the record they are `upload_files`.
+9. **Deletes the last build**: its record, `build`, `out` and `copy`. Then copies
    `source` to `copy`. Two boards share these folders, so building for one deletes
    what was built for the other.
-9. Compiles, with the output in `compile.log`.
-10. Writes and prints the record. It has no time in it, so two records of the same
+10. Compiles, with the output in `compile.log`. One that leaves no program in `out`
+    is a failure too.
+11. Writes and prints the record. It has no time in it, so two records of the same
     build are equal. A failed compile leaves no record.
 
 What it does not do, also stated in the record's `notes`:
@@ -372,7 +416,8 @@ What it does not do, also stated in the record's `notes`:
 - It does not stop the programs the core starts from using the network. The ESP32
   core starts `cmd` and PowerShell during a build. A list of arguments protects
   the `arduino-cli` call, not what the core does with the paths in it.
-- It does not check the core's files. It takes the version from `arduino-cli`.
+- It does not check the core's files. It takes the version from `arduino-cli`, and
+  notes what two of the files are (step 8), not what they should be.
 - It does not look for changes on drive C (row A7). That was done by hand: see
   "What has been tried".
 
@@ -381,6 +426,75 @@ a note when it is not 1.4.1, the only one tried.
 
 A long work folder can bring paths past the 260 characters some Windows programs
 accept. The lengths here do not prevent it.
+
+## The upload call
+
+`flash-command` prints the upload call for the last `bus-scan-build`, one quoted
+argument per line. It starts no program and writes nothing. It refuses, in this
+order:
+
+1. An input that fails its check (see "What is refused"), and any project but
+   `bus-scan`.
+2. A link, as a build does (step 3 above), and a `building` folder.
+3. No record; one in a format it does not know, which includes any made before this
+   check existed; and one about another board, project, core version or output
+   folder. The folder may be typed in other upper and lower case than at the build.
+   The two boards share `out`, and their programs have the same name.
+4. A configuration file that is missing or is not the one the build wrote.
+   `arduino-cli` 1.4.1 reads a missing one as an empty one, and then uses its own
+   folders, which are on drive C.
+5. A `boot_app0.bin` or a `tinyuf2.bin` in the core that is missing or is not the
+   one the build noted. For these two boards the ESP32 core 4.0.0 sends five files:
+   the program, the bootloader and the partition table from `out`, and these two
+   from its own folder. `tinyuf2.bin` is there because of the partition option that
+   `arduino-cli` takes for each board when none is given: `tinyuf2` for the
+   `nopsram` board, `tinyuf2_noota` for the `n4r2` board. Other boards of the core
+   send other files. Then what a build refuses at the end of step 6 above: anything
+   in `user` or beside the core's folder, and a `platform.txt` in `data\packages`.
+6. A file in `out` that is missing or has changed since the build, and anything
+   there that is not from the build, an empty folder included. `arduino-cli` reads
+   the names of folders too when it looks for the program.
+
+Items 3, 4 and 6 have the field `build_record` and say to build again. Item 5 has
+the field `installed`. For a file that is missing or changed it says to install the
+core again, because a new build would note the changed file as the right one. For
+something that should not be there it says to move it away. Nothing here installs a
+core; "What has been tried" says how it was done.
+
+**What an upload leaves in `out` is accepted.** After an upload that worked, the
+core's `tools\flasher.py` copies each file it sent there, as `<name>_flashed.bin`.
+The next upload compares the new files with the copies and sends only what changed,
+except `boot_app0.bin`, which it always sends whole. A copy passes when it equals
+the file it is a copy of. `esptool` 5.3.1's manual says that it then compares the
+result with the new file and sends all of it if they differ, so a second board
+should not keep parts of its old program. No upload was tried, and on Windows the
+core runs `tools\flasher.exe`, which was not read.
+
+The last line is a reference to the program:
+
+```
+build record reference: {"kind": "firmware", "id": "bus_scan_qtpy_esp32s3.ino.bin", "sha256": "..."}
+```
+
+Its keys and their form are those of a reference in Oh-Ben-Claw's build record
+(`docs/BUILD-RECORD.md` there). The name is the same for both boards; the hash is
+not.
+
+What to know before running the call:
+
+- **The check is of that moment.** Nothing keeps the files as they are until the
+  upload. The record is not signed: the check finds a mistake, not a person who
+  changed the record as well.
+- **The rest of the core is not checked**, nor are the tools installed with it. Its
+  `platform.txt` and `boards.txt` say what is sent and which program sends it.
+- **Set the plan's environment first** (decision 12), and use the `arduino-cli` that
+  built the program; the record has its path. The call has neither.
+- **Run it in a folder with no `sketch.yaml`.** `arduino-cli` 1.4.1 looks for a
+  sketch in the folder it is run in, and that file can choose the cores.
+- **The program holds another hash.** The core puts the SHA-256 of the `.ino.elf`
+  file in it, at byte 176 in the builds for these two boards. The reference has
+  the SHA-256 of the whole `.ino.bin` file, so do not expect a board that reports
+  the hash in its program to report this one.
 
 ## For the slice that installs
 
@@ -393,11 +507,21 @@ accept. The lengths here do not prevent it.
 ## Sources
 
 - `espressif/arduino-esp32` at tag `4.0.0`, read on 2026-12-21:
-  `docs/en/installing.rst` (the index address) and, as installed,
-  `platform.txt` and `cores/esp32/chip-debug-report.cpp`.
+  `docs/en/installing.rst` (the index address) and, as installed, `platform.txt`,
+  `boards.txt`, `tools/flasher.py` and `cores/esp32/chip-debug-report.cpp`.
 - `arduino-cli` 1.4 manual, read on 2026-12-16: the configuration keys and
   their defaults, and the `compile` and `upload` commands, under
   `https://arduino.github.io/arduino-cli/1.4/`.
+- `arduino/arduino-cli` at tag `v1.4.1`, read on 2026-12-21: `main.go` (a missing
+  configuration file), `commands/service_upload.go` (how the program is found),
+  `internal/cli/upload/upload.go` (the folder it is run in), for where it looks
+  for cores and libraries, `loader.go` and `package_manager.go` in
+  `internal/arduino/cores/packagemanager` and
+  `internal/cli/configuration/directories.go`, and, for which library it takes,
+  `internal/arduino/libraries/librariesresolver/cpp.go`.
+- `espressif/esptool` at tag `v5.3.1`, read on 2026-12-21:
+  `docs/en/esptool/basic-commands.rst` ("Fast Reflashing").
+- Oh-Ben-Claw `docs/BUILD-RECORD.md`, at `12b5c30d`.
 - OpenBuildCore `schema/project.v1.schema.json` and `data/projects/*.json`, at
   its main on 2026-12-16, and again on 2026-12-21 (`ddf32fb3`).
 - OpenPartsCore `schema/part.schema.json`, `data/boards/*.json` and ADR-0011 in
