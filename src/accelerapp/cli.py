@@ -17,6 +17,7 @@ from .firmware.build_plan import (
     plan_build,
     plan_bus_scan,
 )
+from .firmware.build_run import BuildFailed, build_bus_scan
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
 
 
@@ -243,6 +244,29 @@ def bus_scan_plan(board_id, work_folder):
     except BuildPlanRefused as refused:
         raise click.ClickException(f"refused: {refused}")
     click.echo(json.dumps(plan.as_dict(), indent=2))
+
+
+@main.command("bus-scan-build")
+@click.option("--board-id", required=True, help="Arduino board id: vendor:architecture:board")
+@click.option("--work-folder", required=True, help="Folder every path in the plan is under")
+@click.option("--arduino-cli", required=True, help="Full path of arduino-cli.exe")
+def bus_scan_build(board_id, work_folder, arduino_cli):
+    """
+    Compile the bus scan test sketch, and print a record of the build as JSON.
+
+    Runs arduino-cli with its downloads blocked. The core must already be
+    installed in the plan's data folder. Replaces the last build of this sketch
+    in the work folder. Flashes nothing.
+    """
+    try:
+        record = build_bus_scan(board_id, work_folder, arduino_cli)
+    except BuildPlanRefused as refused:
+        raise click.ClickException(f"refused: {refused}")
+    except BuildFailed as failed:
+        raise click.ClickException(str(failed))
+    except OSError as error:
+        raise click.ClickException(f"a file could not be read, written or deleted: {error}")
+    click.echo(json.dumps(record.as_dict(), indent=2))
 
 
 @main.command("flash-command")

@@ -170,7 +170,8 @@ class BuildPlan:
     compile_arguments: Tuple[str, ...]
     #: The folder the compile call names for its binaries (``--output-dir``).
     output_folder: str
-    #: Where the pinned source goes. No call names it, so nothing writes to it.
+    #: Where the pinned source goes. No call names it. :mod:`.build_run` puts the
+    #: package's sketch there when it is missing, and never changes one that is there.
     source_folder: str
     #: Where a fresh copy of ``source_folder`` goes before each compile. This is
     #: what is compiled, because a core may write into the sketch's own folder.

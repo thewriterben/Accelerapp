@@ -12,19 +12,22 @@ ESP32 Arduino core behaves on a board comes from reading its source (see
 ## Using it
 
 The sketch is `src/accelerapp/firmware/test_sketches/bus_scan_qtpy_esp32s3`. It is
-for one board, the Adafruit QT Py ESP32-S3. This prints how to build it, and runs
-nothing:
+for one board, the Adafruit QT Py ESP32-S3. The first command compiles it, and the
+second only prints how it would be built:
 
 ```
+accelerapp bus-scan-build --board-id ID --work-folder FOLDER --arduino-cli PATH
 accelerapp bus-scan-plan --board-id ID --work-folder FOLDER
 ```
 
 `ID` is `esp32:esp32:adafruit_qtpy_esp32s3_nopsram` or
-`esp32:esp32:adafruit_qtpy_esp32s3_n4r2`. Put the sketch's folder, with its name
-unchanged, in the plan's `source_folder`. `FIRMWARE_BUILD_PLAN.md` says how to
-follow a plan.
+`esp32:esp32:adafruit_qtpy_esp32s3_n4r2`. `PATH` is the full path of
+`arduino-cli.exe`. The ESP32 core 4.0.0 must already be installed in the plan's
+data folder; the command installs nothing and flashes nothing. A build for one
+board deletes the last build for the other. `FIRMWARE_BUILD_PLAN.md`, "Running a
+build", has the rest.
 
-Compiled on 2026-12-21 from that plan, with `arduino-cli` 1.4.1 and the core
+Compiled on 2026-12-21 with that command, `arduino-cli` 1.4.1 and the core
 4.0.0:
 
 | Board definition | Program | Share of its space | Global variables |
@@ -144,7 +147,8 @@ Each is cheap to change until a board has run the sketch.
 
 ## What a first run still needs
 
-1. A build tool that follows the plan, or a person who does.
+1. A way to put the built program on the board. Nothing here flashes one;
+   `accelerapp flash-command` prints the upload call.
 2. Which board definition to use. The core has two for this board,
    `adafruit_qtpy_esp32s3_nopsram` and `adafruit_qtpy_esp32s3_n4r2`, and the
    board's OpenPartsCore record does not say which one matches. The sketch
