@@ -57,7 +57,7 @@ accelerapp bus-scan-check CAPTURE --manifest MANIFEST --preview PREVIEW [--json]
 |---|---|
 | 0 | Passed; there may be notes |
 | 1 | Failed |
-| 2 | Cannot be judged, a file cannot be read, or the result, passed or failed, cannot be saved |
+| 2 | Cannot be judged, a file cannot be read, the result, passed or failed, cannot be saved, or the command was interrupted |
 
 A pass says that something answered at an address each required part can use. It
 does not identify the part: another module with the same address looks the same.
@@ -194,7 +194,7 @@ Each is cheap to change until a board has run the sketch.
 ## What a first run still needs
 
 1. A way to put the built program on the board. Nothing here flashes one;
-   `accelerapp flash-command` prints the upload call.
+   `accelerapp flash-command` checks the last build and prints the upload call.
 2. Which board definition to use. The core has two for this board,
    `adafruit_qtpy_esp32s3_nopsram` and `adafruit_qtpy_esp32s3_n4r2`, and the
    board's OpenPartsCore record does not say which one matches. The sketch

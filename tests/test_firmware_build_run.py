@@ -10,6 +10,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -21,12 +22,49 @@ from click.testing import CliRunner
 
 from accelerapp.cli import main
 from accelerapp.firmware import build_run
-from accelerapp.firmware.build_plan import BUS_SCAN_BOARD_IDS, BuildPlanRefused, Pin, plan_bus_scan
-from accelerapp.firmware.build_run import BuildFailed, build_bus_scan
+from accelerapp.firmware.build_plan import (
+    BUS_SCAN_BOARD_IDS,
+    BUS_SCAN_CORE,
+    BuildPlanRefused,
+    Pin,
+    display_lines,
+    flash_command,
+    plan_bus_scan,
+)
+from accelerapp.firmware.build_run import BuildFailed, build_bus_scan, checked_flash_command
+
+from .test_firmware_bus_scan_result import RECORD_ID, RECORD_SHA256
 
 BOARD = BUS_SCAN_BOARD_IDS[0]
 SKETCH = "bus_scan_qtpy_esp32s3"
 PACKAGE_SKETCH = Path(build_run.__file__).parent / "test_sketches" / SKETCH
+#: The files of the installed core that an upload sends, under the project folder.
+CORES = "data/packages/esp32/hardware/esp32"
+CORE = f"{CORES}/4.0.0"
+BOOT_APP = f"{CORE}/tools/partitions/boot_app0.bin"
+TINYUF2 = {
+    board: f"{CORE}/variants/{board.split(':')[2]}/tinyuf2.bin" for board in BUS_SCAN_BOARD_IDS
+}
+#: Things put where ``arduino-cli`` can take files from instead of the core's own.
+OVERRIDES = [
+    "user/hardware",
+    "user/notes.txt",
+    f"{CORES}/4.0.1",
+    f"{CORES}/3.9.9",
+    f"{CORES}/boards.txt",
+    "data/packages/platform.txt",
+]
+#: What the plan calls the output folder. The planner takes a Windows path only.
+OUT = "A:\\w\\projects\\bus-scan\\out"
+#: The copies a finished upload leaves in the output folder, and the file each is
+#: of. The names are those ``tools/flasher.py`` of the ESP32 core 4.0.0 makes.
+FLASHED = {
+    f"{SKETCH}.ino_flashed.bin": f"out/{SKETCH}.ino.bin",
+    f"{SKETCH}.ino.bootloader_flashed.bin": f"out/{SKETCH}.ino.bootloader.bin",
+    f"{SKETCH}.ino.partitions_flashed.bin": f"out/{SKETCH}.ino.partitions.bin",
+    "boot_app0_flashed.bin": BOOT_APP,
+    "tinyuf2_flashed.bin": TINYUF2[BOARD],
+}
 
 
 class FakeCli:
@@ -39,6 +77,8 @@ class FakeCli:
         self.question_code = 0
         self.compile_code = 0
         self.outputs = {f"{SKETCH}.ino.bin": b"program", f"{SKETCH}.ino.elf": b"symbols"}
+        self.core_files = {path: board.encode() for board, path in TINYUF2.items()}
+        self.core_files[BOOT_APP] = b"boot"
         self.during_compile = lambda: None
 
     def words(self):
@@ -56,6 +96,11 @@ class FakeCli:
                 for name, content in self.outputs.items():
                     (folder / name).write_bytes(content)
             return SimpleNamespace(returncode=self.compile_code)
+        if arguments[1] == "core":
+            # The core's own files, which would be here if the core were installed.
+            for path, content in self.core_files.items():
+                (Path(cwd) / path).parent.mkdir(parents=True, exist_ok=True)
+                (Path(cwd) / path).write_bytes(content)
         answer = self.version if arguments[1] == "version" else {"platforms": self.platforms}
         text = answer if isinstance(answer, bytes) else json.dumps(answer).encode()
         return SimpleNamespace(returncode=self.question_code, stdout=text, stderr=b"went wrong")
@@ -87,14 +132,21 @@ def plan_in(base, board=BOARD):
 
 @pytest.fixture
 def bench(tmp_path, monkeypatch):
-    """A work folder, a stand-in program, and a call that builds with them."""
+    """A work folder, a stand-in program, and calls that use them."""
     base = tmp_path.resolve() / "w"
     base.mkdir()
     program = tmp_path.resolve() / "arduino-cli.exe"
     program.write_bytes(b"the program")
     cli = FakeCli()
     monkeypatch.setattr(build_run.subprocess, "run", cli)
-    monkeypatch.setattr(build_run, "plan_bus_scan", lambda board, folder: plan_in(folder, board))
+
+    def plan(board, folder):
+        return plan_in(str(base) if folder == "A:\\w" else folder, board)
+
+    def flash(board=BOARD, port="COM3", binary_path=OUT, project_id="bus-scan"):
+        return checked_flash_command(board, port, binary_path, "A:\\w", project_id)
+
+    monkeypatch.setattr(build_run, "plan_bus_scan", plan)
     project = base / "projects" / "bus-scan"
     return SimpleNamespace(
         base=base,
@@ -102,10 +154,26 @@ def bench(tmp_path, monkeypatch):
         program=program,
         cli=cli,
         build=lambda board=BOARD: build_bus_scan(board, str(base), str(program)),
+        flash=flash,
         record=project / "build-record.json",
         output=project / "out",
         source=project / "source" / SKETCH,
     )
+
+
+def everything(folder):
+    """What is in a folder: the bytes of each file, and nothing for each folder."""
+    return {path: path.read_bytes() if path.is_file() else None for path in folder.rglob("*")}
+
+
+def put(path):
+    """Make an empty file when the name ends in .txt, and an empty folder otherwise."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.suffix == ".txt":
+        path.write_bytes(b"")
+    else:
+        path.mkdir()
+    return path
 
 
 def link_folder(link, target):
@@ -181,6 +249,7 @@ class TestBuild:
     def test_the_record(self, bench):
         record = bench.build().as_dict()
         assert record == json.loads(bench.record.read_text())
+        assert record["format"] == "accelerapp-build-record/1"
         assert record["board_id"] == BOARD
         assert record["arduino_cli"] == {
             "path": str(bench.program),
@@ -196,6 +265,15 @@ class TestBuild:
                 "sha256": hashlib.sha256(content).hexdigest(),
             }
             for kind, content in (("bin", b"program"), ("elf", b"symbols"))
+        ]
+        config = (bench.project / "arduino-cli.yaml").read_bytes()
+        assert record["upload_files"] == [
+            {"path": path, "size": len(content), "sha256": hashlib.sha256(content).hexdigest()}
+            for path, content in (
+                ("arduino-cli.yaml", config),
+                (BOOT_APP, b"boot"),
+                (TINYUF2[BOARD], BOARD.encode()),
+            )
         ]
         assert [entry["path"] for entry in record["source_files"]] == [f"{SKETCH}.ino"]
         assert Path(record["log_path"]).read_bytes() == b"Sketch uses some bytes\n"
@@ -219,9 +297,9 @@ class TestSecondBuild:
         bench.build()
         for folder in ("copy", "build", "out"):
             (bench.project / folder / "left.txt").write_text("from the first build")
-        bench.cli.outputs = {"other.bin": b"other"}
+        bench.cli.outputs = {f"{SKETCH}.ino.bin": b"other"}
         record = bench.build(BUS_SCAN_BOARD_IDS[1])
-        assert [entry.path for entry in record.output_files] == ["other.bin"]
+        assert [entry.path for entry in record.output_files] == [f"{SKETCH}.ino.bin"]
         assert not list(bench.project.rglob("left.txt"))
         assert json.loads(bench.record.read_text())["board_id"] == BUS_SCAN_BOARD_IDS[1]
 
@@ -252,11 +330,23 @@ class TestSecondBuild:
         assert not bench.record.exists()
         assert not list(bench.output.iterdir())
 
-    def test_a_compile_that_leaves_no_file_is_a_failure(self, bench):
-        bench.cli.outputs = {}
-        with pytest.raises(BuildFailed, match="left nothing"):
+    @pytest.mark.parametrize("outputs", [{}, {f"{SKETCH}.ino.elf": b"symbols"}])
+    def test_a_compile_that_leaves_no_program_is_a_failure(self, bench, outputs):
+        bench.cli.outputs = outputs
+        with pytest.raises(BuildFailed, match=f"left no {SKETCH}.ino.bin in"):
             bench.build()
         assert not bench.record.exists()
+
+    @pytest.mark.parametrize("path", [BOOT_APP, TINYUF2[BOARD]])
+    def test_a_core_without_a_file_an_upload_sends(self, bench, path):
+        bench.build()
+        before = everything(bench.output), bench.record.read_bytes()
+        (bench.project / path).unlink()
+        del bench.cli.core_files[path]
+        with pytest.raises(FileNotFoundError):
+            bench.build()
+        assert (everything(bench.output), bench.record.read_bytes()) == before
+        assert bench.cli.words().count("compile") == 1
 
 
 def refused(bench, field, build=None):
@@ -297,10 +387,17 @@ class TestRefusesInstalled:
         assert said in reason
         assert "installs nothing" in reason
 
-    def test_anything_in_the_user_folder(self, bench):
+    @pytest.mark.parametrize("name", OVERRIDES)
+    def test_what_may_be_used_in_place_of_the_core(self, bench, name):
         bench.build()
-        (bench.project / "user" / "hardware").mkdir(parents=True)
-        assert "is not empty" in refused(bench, "installed")
+        path = put(bench.project / name)
+        assert f"{path} is not in the plan" in refused(bench, "installed")
+
+    def test_a_newer_core_beside_it_is_named_by_its_version(self, bench):
+        bench.build()
+        put(bench.project / CORES / "4.0.1")
+        bench.cli.platforms = [{"id": "esp32:esp32", "installed_version": "4.0.1"}]
+        assert "the data folder has esp32:esp32 4.0.1" in refused(bench, "installed")
 
     def test_an_empty_user_folder_is_accepted(self, bench):
         (bench.project / "user").mkdir(parents=True)
@@ -460,6 +557,303 @@ def test_the_real_plan_is_checked_before_anything_is_run(tmp_path):
         with pytest.raises(BuildPlanRefused) as caught:
             build_bus_scan(board, folder, str(tmp_path / "arduino-cli.exe"))
         assert caught.value.field == field
+
+
+def test_the_list_of_sent_files_is_for_this_core_and_these_boards():
+    """``_upload_paths`` is right for these. Read the upload recipe again for any other."""
+    assert (BUS_SCAN_CORE.name, BUS_SCAN_CORE.version) == ("esp32:esp32", "4.0.0")
+    assert BUS_SCAN_BOARD_IDS == (
+        "esp32:esp32:adafruit_qtpy_esp32s3_nopsram",
+        "esp32:esp32:adafruit_qtpy_esp32s3_n4r2",
+    )
+
+
+class TestUploadCall:
+    def refused(self, bench, field="build_record", **call):
+        """Assert a refusal that wrote nothing and started nothing."""
+        before, calls = everything(bench.base), len(bench.cli.calls)
+        with pytest.raises(BuildPlanRefused) as caught:
+            bench.flash(**call)
+        assert caught.value.field == field
+        assert everything(bench.base) == before and len(bench.cli.calls) == calls
+        return caught.value.reason
+
+    def edit_record(self, bench, **changes):
+        record = json.loads(bench.record.read_text())
+        record.update(changes)
+        bench.record.write_text(json.dumps(record))
+
+    @pytest.mark.parametrize("board", BUS_SCAN_BOARD_IDS)
+    def test_the_planners_call_and_a_reference_to_the_program(self, bench, board):
+        bench.build(board)
+        before, calls = everything(bench.base), len(bench.cli.calls)
+        arguments, reference = bench.flash(board)
+        assert arguments == flash_command(board, "COM3", OUT, "A:\\w", "bus-scan")
+        assert reference == {
+            "kind": "firmware",
+            "id": f"{SKETCH}.ino.bin",
+            "sha256": hashlib.sha256(b"program").hexdigest(),
+        }
+        assert RECORD_ID.fullmatch(reference["id"])
+        assert RECORD_SHA256.fullmatch(reference["sha256"])
+        assert everything(bench.base) == before and len(bench.cli.calls) == calls
+
+    def test_without_a_build(self, bench):
+        assert f"{bench.record} is missing" in self.refused(bench)
+        assert not list(bench.base.iterdir())
+
+    def test_after_a_compile_that_failed(self, bench):
+        bench.build()
+        bench.cli.compile_code = 1
+        with pytest.raises(BuildFailed):
+            bench.build()
+        assert f"{bench.record} is missing" in self.refused(bench)
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            b"",
+            b"not json",
+            b"\xff",
+            b"null",
+            b"[]",
+            b"{}",
+            b'{"format": "accelerapp-build-record/2"}',
+            pytest.param(b"[" * 100_000, id="too deep"),
+        ],
+    )
+    def test_a_file_that_is_not_a_record(self, bench, content):
+        bench.build()
+        bench.record.write_bytes(content)
+        assert "is not a build record" in self.refused(bench)
+
+    @pytest.mark.parametrize(
+        "key, value",
+        [
+            ("project_id", "other"),
+            ("board_id", BUS_SCAN_BOARD_IDS[1]),
+            ("core", {"name": "esp32:esp32", "version": "3.3.5"}),
+            ("core", None),
+            ("output_folder", "A:\\other\\out"),
+            ("output_folder", None),
+        ],
+    )
+    def test_a_record_about_another_build(self, bench, key, value):
+        bench.build()
+        self.edit_record(bench, **{key: value})
+        assert f"about another build: its {key} is {value!r}" in self.refused(bench)
+
+    def test_a_folder_typed_in_another_case(self, bench):
+        bench.build()
+        self.edit_record(bench, output_folder=str(bench.output).swapcase())
+        assert bench.flash()
+
+    def test_a_build_for_the_other_board(self, bench):
+        bench.build(BUS_SCAN_BOARD_IDS[1])
+        assert BUS_SCAN_BOARD_IDS[1] in self.refused(bench)
+        assert bench.flash(BUS_SCAN_BOARD_IDS[1])
+
+    @pytest.mark.parametrize("key", ["output_files", "upload_files"])
+    @pytest.mark.parametrize(
+        "files",
+        [
+            None,
+            7,
+            [7],
+            ["path"],
+            [{}],
+            [{"path": f"{SKETCH}.ino.bin"}],
+            [{"path": [7], "size": 7, "sha256": "7"}],
+            {"path": 7},
+        ],
+    )
+    def test_a_list_of_files_that_cannot_be_read(self, bench, key, files):
+        bench.build()
+        self.edit_record(bench, **{key: files})
+        self.refused(bench)
+
+    @pytest.mark.parametrize("kind", ["bin", "elf"])
+    def test_an_output_file_that_changed_or_is_missing(self, bench, kind):
+        bench.build()
+        path = bench.output / f"{SKETCH}.ino.{kind}"
+        path.write_bytes(path.read_bytes()[::-1])  # the same size
+        assert f"{path} has changed since the build. Build again" in self.refused(bench)
+        path.unlink()
+        assert f"{path} is missing. Build again" in self.refused(bench)
+
+    def test_a_record_without_the_program(self, bench):
+        bench.build()
+        (bench.output / f"{SKETCH}.ino.bin").unlink()
+        files = json.loads(bench.record.read_text())["output_files"]
+        self.edit_record(bench, output_files=[one for one in files if "elf" in one["path"]])
+        assert f"{SKETCH}.ino.bin is missing" in self.refused(bench)
+
+    @pytest.mark.parametrize("name", ["other.ino.bin", "out.ino.bin", "notes.txt", "sub/x.ino.bin"])
+    def test_a_file_that_was_added(self, bench, name):
+        bench.build()
+        path = bench.output / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_bytes(b"program")
+        assert f"{path} is not from the build" in self.refused(bench)
+
+    @pytest.mark.parametrize("name", ["out.ino.x", "a/b"])
+    def test_an_empty_folder_that_was_added(self, bench, name):
+        bench.build()
+        (bench.output / name).mkdir(parents=True)
+        assert f"{bench.output / name} is not from the build" in self.refused(bench)
+
+    @pytest.mark.parametrize(
+        "board, name, field, remedy",
+        [
+            (BOARD, "arduino-cli.yaml", "build_record", "Build again"),
+            (BOARD, BOOT_APP, "installed", "Install the core again"),
+            *((*file, "installed", "Install the core again") for file in TINYUF2.items()),
+        ],
+    )
+    def test_a_file_outside_the_output_folder(self, bench, board, name, field, remedy):
+        bench.build(board)
+        path = bench.project / name
+        path.write_bytes(path.read_bytes()[::-1])
+        reason = self.refused(bench, field, board=board)
+        assert f"{path} has changed since the build. {remedy}" in reason
+        path.unlink()
+        assert f"{path} is missing. {remedy}" in self.refused(bench, field, board=board)
+
+    def upload(self, bench):
+        """Build, and leave what a finished upload leaves."""
+        for kind in ("bootloader", "partitions"):
+            bench.cli.outputs[f"{SKETCH}.ino.{kind}.bin"] = kind.encode()
+        bench.build()
+        for copy, sent in FLASHED.items():
+            shutil.copyfile(bench.project / sent, bench.output / copy)
+
+    def test_the_copies_an_upload_leaves_are_accepted(self, bench):
+        self.upload(bench)
+        _, reference = bench.flash()
+        assert reference["id"] == f"{SKETCH}.ino.bin"
+
+    def test_a_built_file_with_the_name_of_a_copy(self, bench):
+        bench.cli.outputs[f"{SKETCH}.ino_flashed.bin"] = b"not a copy"
+        bench.build()
+        assert bench.flash()
+
+    @pytest.mark.parametrize("copy", FLASHED)
+    def test_a_copy_that_differs_from_the_file_it_is_of(self, bench, copy):
+        self.upload(bench)
+        content = (bench.output / copy).read_bytes()
+        (bench.output / copy).write_bytes(content[::-1])
+        assert f"{copy} is not from the build" in self.refused(bench)
+
+    @pytest.mark.parametrize(
+        "name, of",
+        [
+            (f"{SKETCH}.ino_flashed_flashed.bin", f"out/{SKETCH}.ino.bin"),
+            (f"sub/{SKETCH}.ino_flashed.bin", f"out/{SKETCH}.ino.bin"),
+            ("boot_app0.bin", BOOT_APP),
+            ("arduino-cli_flashed.yaml", "arduino-cli.yaml"),
+        ],
+    )
+    def test_a_copy_that_no_upload_leaves(self, bench, name, of):
+        self.upload(bench)
+        (bench.output / name).parent.mkdir(exist_ok=True)
+        shutil.copyfile(bench.project / of, bench.output / name)
+        assert "is not from the build" in self.refused(bench)
+
+    def test_a_build_that_is_running(self, bench):
+        bench.build()
+        (bench.project / "building").mkdir()
+        assert "another build is running" in self.refused(bench, "work_folder")
+
+    @pytest.mark.parametrize("name", OVERRIDES)
+    def test_what_may_be_used_in_place_of_the_core(self, bench, name):
+        bench.build()
+        path = put(bench.project / name)
+        assert f"{path} is not in the plan" in self.refused(bench, "installed")
+
+    def test_a_core_that_was_replaced_by_another_version(self, bench):
+        bench.build()
+        (bench.project / CORE).rename(bench.project / CORES / "4.0.1")
+        assert "is missing. Install the core again" in self.refused(bench, "installed")
+
+    @pytest.mark.parametrize(
+        "place",
+        [
+            "projects/bus-scan/out",
+            "projects/bus-scan/data",
+            "projects/bus-scan/out/link",
+            "projects/bus-scan/data/packages/link",
+            "downloads",
+        ],
+    )
+    def test_a_link(self, bench, tmp_path, place):
+        bench.build()
+        link = bench.base / place
+        target = tmp_path / "elsewhere"
+        if link.exists():
+            link.rename(target)
+        else:
+            target.mkdir()
+        link_folder(link, target)
+        assert "leads to" in self.refused(bench, "work_folder")
+
+    def test_another_project(self, bench):
+        bench.build()
+        reason = self.refused(
+            bench,
+            "project_id",
+            project_id="env-monitor",
+            binary_path="A:\\w\\projects\\env-monitor\\out",
+        )
+        assert reason == "this tool builds only 'bus-scan', so it has no build of 'env-monitor'"
+
+    @pytest.mark.parametrize(
+        "field, value",
+        [
+            ("board", "esp32:esp32:other"),
+            ("port", "COM3; calc"),
+            ("binary_path", "A:\\w\\projects\\bus-scan"),
+            ("project_id", "bus-scan; calc"),
+        ],
+    )
+    def test_the_text_is_checked_first(self, bench, monkeypatch, field, value):
+        """With no build here, a refusal about the build would be the other answer."""
+        monkeypatch.setattr(build_run, "_check_build", None)
+        self.refused(bench, {"board": "board_id"}.get(field, field), **{field: value})
+
+
+class TestFlashCommand:
+    def run(self):
+        call = {"--board-id": BOARD, "--port": "COM3", "--binary-path": OUT}
+        call.update({"--work-folder": "A:\\w", "--project-id": "bus-scan"})
+        words = [word for option in call.items() for word in option]
+        return CliRunner().invoke(main, ["flash-command", *words])
+
+    def test_it_prints_the_call_and_then_the_reference(self, bench):
+        bench.build()
+        arguments, reference = bench.flash()
+        result = self.run()
+        assert result.exit_code == 0, result.output
+        *lines, last = result.output.splitlines()
+        assert lines == display_lines(arguments)
+        assert last == f"build record reference: {json.dumps(reference)}"
+
+    def test_a_refusal(self, bench):
+        result = self.run()
+        assert result.exit_code == 1
+        assert "refused: build_record:" in result.output
+        assert "upload" not in result.output and "reference:" not in result.output
+
+    def test_a_file_that_cannot_be_read(self, bench, monkeypatch):
+        bench.build()
+
+        def fail(path):
+            raise PermissionError(13, "in use", path)
+
+        monkeypatch.setattr(build_run, "_sha256", fail)
+        result = self.run()
+        assert result.exit_code == 1
+        assert "a file could not be read" in result.output
+        assert "upload" not in result.output and "reference:" not in result.output
 
 
 class TestCommand:

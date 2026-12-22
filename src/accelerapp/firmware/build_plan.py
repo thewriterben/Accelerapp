@@ -238,8 +238,10 @@ def _text(field: str, value: Any) -> str:
 
 
 def _refuse_device_name(field: str, segment: str) -> None:
-    if segment.split(".", 1)[0].upper() in _DEVICE_NAMES:
-        raise BuildPlanRefused(field, f"{_shown(segment)} is a Windows device name")
+    name, dot, _ = segment.partition(".")
+    if name.upper() in _DEVICE_NAMES:
+        what = "begins with" if dot else "is"
+        raise BuildPlanRefused(field, f"{_shown(segment)} {what} a Windows device name")
 
 
 def _drive_refusal(letter: str) -> Optional[str]:
@@ -583,6 +585,10 @@ def flash_command(
     board_id: Any, port: Any, binary_path: Any, work_folder: Any, project_id: Any
 ) -> List[str]:
     """The upload call, as a list of arguments to show. It is never run here.
+
+    This checks text and reads no file. :func:`.build_run.checked_flash_command`
+    gives the same call after comparing what is in the folder with the build's
+    record.
 
     ``binary_path`` must be the output folder a plan for this work folder and
     project names (:attr:`BuildPlan.output_folder`), character for character.
