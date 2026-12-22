@@ -557,7 +557,10 @@ class TestRefusesFolders:
         bench.build()
         changed = bench.source / f"{SKETCH}.ino"
         changed.write_text("// my own edit")
-        assert "Move it away" in refused(bench, "source")
+        reason = refused(bench, "source")
+        assert "Move it away" in reason
+        # An update of this package can be the cause, so the refusal names that too.
+        assert "changed there, or an update of this package" in reason
         assert changed.read_text() == "// my own edit"
         # The last build is still there, and what it compiled is still what its record says.
         record = json.loads(bench.record.read_text())
@@ -1043,7 +1046,7 @@ class TestProject:
         assert reason.endswith("is not a sketch this package carries: env_monitor_modules")
 
     def test_every_sketch_the_package_carries_can_be_named(self):
-        folders = [path for path in PACKAGE_PROJECT.parent.iterdir()]
+        folders = list(PACKAGE_PROJECT.parent.iterdir())
         assert [path.name for path in folders if (path / f"{path.name}.ino").is_file()] == [
             path.name for path in folders
         ]

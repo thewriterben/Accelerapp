@@ -203,7 +203,7 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
    from the build. `--input-file` could name the program alone, but an upload
    with the ESP32 core sends three files of that folder. One name is relied on,
    `<sketch>.ino.bin`: a compile that does not leave it is a failure. The builds
-   so far left six files there; that is one sketch and one core, not a rule.
+   so far left six files there; that is two sketches and one core, not a rule.
 
 7. **The port rule is stricter than `^COM\d+$`.** In Python, `re.match` with
    that pattern accepts `COM3` followed by a newline, and `\d` accepts digits
@@ -307,7 +307,8 @@ board ids in `BUS_SCAN.md`. Each project then had its own core folder,
 `projects\<id>\data`, and `data` below is that one:
 
 - The core and its tools came to 25 archives, 2,414,008,439 bytes. Each matched
-  the SHA-256 in its package index. One installed core takes 7.7 GB.
+  the SHA-256 in its package index. One installed core is 70,587 files with
+  8,107,680,494 bytes; Windows shows 7.7 GB on disk.
 - `accelerapp bus-scan-plan` was followed as printed: its configuration file, its
   environment and its compile call. Both boards compiled. `arduino-cli`'s
   downloads were blocked by a proxy setting added to the configuration file, so
@@ -378,7 +379,9 @@ been moved to `core\esp32-esp32-4.0.0` by a rename, with nothing downloaded:
   the same record as the first, with the same hash for each of the six files in
   `out`.
 - Those eight builds changed none of the 89,451 files and folders in the core's
-  folder and `downloads`, compared by path, size and time.
+  folder and `downloads`, compared by path, size and time. Later that day the
+  70,612 files among them were compared by SHA-256, before and after one more build
+  of each sketch: none had changed, and none was new or gone.
 - The two sketches, built at the same time for one board, gave the same records as
   alone.
 - Each of these was refused: the manifest as it is, without a firmware block; a
@@ -433,7 +436,9 @@ Nothing here installs a core yet: see "For the slice that installs".
    drive. A junction or symbolic link anywhere inside the project folder,
    `downloads` or the core's folder is refused too. That search took under a second
    with the core installed (89,425 files and folders). A work folder without the
-   core's folder is refused here too: `arduino-cli` makes it when it is missing.
+   core's folder is refused here too: `arduino-cli` makes it when it is missing. For
+   a core in the place where an earlier version of this tool wanted it, see decision
+   19.
 4. Makes the `building` folder. If it is there already, another build is running
    or one was cut off, and this one is refused. After a cut-off build, delete it
    by hand.
@@ -449,7 +454,9 @@ Nothing here installs a core yet: see "For the slice that installs".
    1.4.1 can take files from those places instead of that core's own, and its list
    of cores does not always show it.
 7. Puts the package's sketch in `source` if that is missing. A `source` that
-   differs from the package's sketch is refused and left as it is.
+   differs from the package's sketch is refused and left as it is. That is so after
+   a change made there, and after an update of this package that changes the sketch.
+   Move the folder away, and the next build puts the package's own there.
 8. Notes the size and SHA-256 of three files outside `out` that an upload uses:
    the configuration file and, in the core, `boot_app0.bin` and the board's
    `tinyuf2.bin`. In the record they are `upload_files`, each by its path under the

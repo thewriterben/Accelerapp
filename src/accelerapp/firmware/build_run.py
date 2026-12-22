@@ -571,8 +571,9 @@ def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
         if _files(source) != _files(str(sketch)):
             raise BuildPlanRefused(
                 "source",
-                f"{source} is not the sketch this package carries. Move it away, and the next "
-                "build puts the package's own there",
+                f"{source} is not the sketch this package carries: it was changed there, or an "
+                "update of this package changed the sketch. Move it away, and the next build "
+                "puts the package's own there",
             )
 
         upload_files = tuple(_file(plan.work_folder, path) for path in _upload_paths(plan))

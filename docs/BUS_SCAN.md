@@ -27,17 +27,17 @@ accelerapp bus-scan-plan --board-id ID --work-folder FOLDER
 flashes nothing. A build for one board deletes the last build for the other.
 `FIRMWARE_BUILD_PLAN.md`, "Running a build", has the rest.
 
-Compiled on 2026-12-21 with that command, `arduino-cli` 1.4.1 and the core
+Compiled on 2026-12-22 with that command, `arduino-cli` 1.4.1 and the core
 4.0.0:
 
 | Board definition | Program | Share of its space | Global variables |
 |---|---|---|---|
-| `nopsram` | 389,433 bytes | 18% | 56,592 bytes (17%) |
-| `n4r2` | 392,419 bytes | 13% | 56,668 bytes (17%) |
+| `nopsram` | 389,417 bytes | 18% | 56,592 bytes (17%) |
+| `n4r2` | 392,403 bytes | 13% | 56,668 bytes (17%) |
 
 The program has the full paths of some of the core's files in it, so its size can
-differ between work folders: builds in another one, on 2026-12-22, were 16 bytes
-smaller. An earlier build with `--warnings all` gave no warning about the sketch's
+differ between work folders: builds in another one, on 2026-12-21, were 16 bytes
+larger. An earlier build with `--warnings all` gave no warning about the sketch's
 own file.
 
 It scans, waits three seconds and scans again. A scan is longer when addresses
