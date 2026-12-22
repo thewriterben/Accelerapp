@@ -25,8 +25,10 @@ code behind `bus-scan-build`, `arduino-cli` 1.4.1 and the core 4.0.0:
 | `nopsram` | 393,257 bytes | 18% | 56,672 bytes (17%) |
 | `n4r2` | 396,267 bytes | 13% | 56,748 bytes (17%) |
 
-In both, the hash that the program carries is the SHA-256 of the build's ELF file. No
-other board or core was tried.
+In both, the hash that the program carries is the SHA-256 of the build's ELF file. A
+second compile for `nopsram` in the same folder, with `--warnings all`, gave the same
+ELF file and no warning about the sketch or the driver. The core's C library can print
+decimals, which some small ones cannot. No other board or core was tried.
 
 Save the serial output to a file, without timestamps. The sketch prints a line about
 every ten seconds, so a minute gives about six. Then:
@@ -188,6 +190,8 @@ Read on 2026-12-21 and 2026-12-22.
   `bmp280-core.c`: the values after a reset, and what the status bit means.
 - `espressif/arduino-esp32` at tag `4.0.0`: `libraries/Wire/src/Wire.cpp`,
   `cores/esp32/esp32-hal-i2c-ng.c`, `cores/esp32/esp32-hal-misc.c`,
-  `cores/esp32/USBCDC.cpp`, `boards.txt`, and the two boards' `pins_arduino.h`.
+  `cores/esp32/USBCDC.cpp`, `boards.txt`, and the two boards' `pins_arduino.h`. In its
+  `esp32s3-libs` 4.0.0, `sdkconfig` has `CONFIG_LIBC_NEWLIB_NANO_FORMAT` off, and the
+  linked program has the code that prints decimals.
 - OpenBuildCore at `ddf32fb3`: the project's manifest. OpenPartsCore at `46ad237e`:
   the breakout's record.
