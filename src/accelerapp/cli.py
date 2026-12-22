@@ -437,8 +437,9 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json):
 
     CAPTURE: Path to the text the env-monitor-modules sketch printed
 
-    A reading at an end of what the sensor can report always fails. A range you
-    give is checked as well, its ends included.
+    Judges the lines since the board last started. A reading at an end of what the
+    sensor can report fails, whatever range you give. A range you give is checked
+    as well, its ends included.
 
     Ends with 0 when the check passes and 1 when it fails. Ends with 2 when it
     cannot be judged, when a file cannot be read, and when it is interrupted.

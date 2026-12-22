@@ -152,6 +152,12 @@ class TestFailedTries:
         problem = check_readings(capture(*lines)).problems[0]
         assert "made no new measurement" in problem and "could not start" not in problem
 
+    def test_line_cut_inside_its_last_code_is_still_a_failed_try(self):
+        whole = line(2, "failed at_0x77=-2 at_0x76=-100")
+        result = check_readings(capture(line(1)) + whole[:-2])
+        assert (result.readings, result.failed) == (1, 1)
+        assert "on 0x76, code -1." in result.problems[0]
+
 
 class TestRuns:
     def test_only_the_lines_since_the_last_start_are_checked(self):
@@ -163,6 +169,11 @@ class TestRuns:
     def test_another_build_is_another_run(self):
         result = check_readings(capture(line(1), line(2, elf=OTHER_ELF)))
         assert (result.elf_sha256, result.readings) == (OTHER_ELF, 1)
+
+    def test_the_run_that_is_last_in_the_file_is_the_one_judged(self):
+        older, newer = line(1, "failed bus=off", boot="00000001"), line(1, boot="00000002")
+        assert check_readings(capture(older, newer)).passed
+        assert not check_readings(capture(newer, older)).passed
 
     def test_missing_tries_are_counted(self):
         result = check_readings(capture(line(3), line(4), line(9)))
@@ -495,6 +506,15 @@ class TestCommand:
     @pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16"])
     def test_file_with_a_byte_order_mark(self, tmp_path, encoding):
         assert self.run(tmp_path, line().encode(encoding)).exit_code == 0
+
+    def test_bytes_that_are_not_text_cost_only_their_line(self, tmp_path):
+        text = capture(line(1), line(2), line(3)).encode("utf-8")
+        broken = text.replace(b"n=2 ", b"n=\xff ")
+        assert broken != text
+        outcome = self.run(tmp_path, broken)
+        assert outcome.exit_code == 0
+        assert "2 readings over 20 seconds, 0 failed, 1 missing" in outcome.output
+        assert "note: 1 line(s) in the capture are not whole lines" in outcome.output
 
     def test_build_is_named_by_its_elf_file(self, tmp_path):
         elf = tmp_path / "program.elf"

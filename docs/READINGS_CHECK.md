@@ -5,9 +5,10 @@ and pressure with a BME280 breakout. Its sketch prints the readings over USB, an
 `accelerapp.firmware.readings` checks what it printed. Both belong to the studio's
 firmware build tool (OBC Master, `docs/electronics-design-studio/PLAN.md`, row A7).
 
-**The sketch compiles, and no board has run it.** The tests run it on a computer
-against a simulated sensor. That sensor is this project's own model of the chip, so
-it shows what the sketch does with an answer, not that a real sensor gives it.
+**The sketch compiles, and no board has run it.** Where there is a C++ compiler, the
+tests also run it on a computer, against a simulated sensor. That sensor is this
+project's own model of the chip, so it shows what the sketch does with an answer,
+not that a real sensor gives it.
 
 ## Using it
 
@@ -27,11 +28,14 @@ code behind `bus-scan-build`, `arduino-cli` 1.4.1 and the core 4.0.0:
 
 In both, the hash that the program carries is the SHA-256 of the build's ELF file. A
 second compile for `nopsram` in the same folder, with `--warnings all`, gave the same
-ELF file and no warning about the sketch or the driver. The core's C library can print
-decimals, which some small ones cannot. No other board or core was tried.
+ELF file. Its only warnings are about the compiler's command line, none about the
+sketch or the driver. The core's C library can print decimals, which some small ones
+cannot. No other board or core was tried.
 
-Save the serial output to a file, without timestamps. The sketch prints a line about
-every ten seconds, so a minute gives about six. Then:
+Save the serial output to a file, without timestamps. The board prints only while a
+terminal is connected to its port, which it learns from the DTR line. In
+Oh-Ben-Claw's serial monitor that is `lines = "both-high"`. The sketch prints a line
+about every ten seconds, so a minute gives about six. Then:
 
 ```
 accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
@@ -40,7 +44,7 @@ accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
 
 | Input | What it is |
 |---|---|
-| `CAPTURE` | The saved serial output. Several captures may be joined, the oldest first |
+| `CAPTURE` | The saved serial output, in UTF-8, or in UTF-16 with a byte-order mark. Several captures may be joined, the oldest first |
 | `--elf FILE` | The ELF file of the build that should be on the board, `env_monitor_modules.ino.elf` in its output folder. The check compares its SHA-256 with the one the board prints |
 | `--temperature LOW HIGH` | The range you expect, in °C. Both ends are inside it |
 | `--humidity LOW HIGH` | The same for relative humidity, in % |
@@ -51,7 +55,7 @@ accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
 |---|---|
 | 0 | The check passed |
 | 1 | It failed |
-| 2 | It cannot be judged, and the message says why |
+| 2 | It cannot be judged, the command was given wrongly, or it was interrupted. The message says which |
 
 A range you leave out is not guessed: the answer says which readings had none.
 
@@ -69,7 +73,7 @@ OBC-READING v1 project=env-monitor-modules board=adafruit-qtpy-esp32s3 elf=4be0�
 |---|---|
 | `elf` | The SHA-256 of the build's ELF file, all 64 digits. The build writes it into the program, and the sketch reads it back |
 | `boot` | A number drawn at each start, so that two starts can be told apart |
-| `n` | The number of the try since the start, from 1 |
+| `n` | The number of the try since the start, from 1. Tries also count while no terminal is connected, and their lines are lost |
 | `up_s` | Whole seconds since the start |
 | `sensor` | The address the reading came from |
 | `at_0x77`, `at_0x76` | Why each address gave no reading |
@@ -91,28 +95,33 @@ here.
 |---|---|
 | Every try gave a reading, inside what the sensor can report and inside every range given | Pass |
 | A quantity had no range | Pass, with a note |
-| Tries are missing from the capture | Pass, with a note of how many |
+| Tries between its first line and its last have no line in the capture | Pass, with a note of how many |
 | The capture holds earlier runs, or lines that are not whole lines of the sketch | Pass, with a note |
 | No `--elf` was given | Pass, with a note that the build was not checked |
 | A try gave no reading | Fail |
 | A reading is at an end of what the sensor can report, or beyond it: -40 to 85 °C, 0 to 100 %, 300 to 1100 hPa | Fail |
 | A reading is outside a range given | Fail |
-| Another build printed the lines | Fail |
+| `--elf` was given, and another build printed the lines | Fail |
 | There is no whole line of the sketch in the capture | Fail |
 
 A run is the lines since the board last started. One cut line at each end of a
-capture is usual.
+capture is usual. A line about a failed try that is cut inside its last code still
+counts as a failed try, and the code shown is the part that is left.
 
 It cannot be judged when:
 
-- the lines of one run are not in order, as when captures are joined in the wrong
-  order or one is in there twice;
+- the lines of one run are not in order, as when captures of it are joined in the
+  wrong order or one is in there twice;
 - a range is not two numbers, does not have the lower one first, or goes beyond what
   the sensor can report;
-- the capture is over 4,000,000 characters, which is about two days of lines, or is
-  not UTF-8 text;
+- the capture is over 4,000,000 characters, which is about two days of lines;
 - the file given as `--elf` is not an ELF file;
 - a file cannot be read.
+
+Two mistakes are not refused. When captures of two different runs are joined the
+newest first, the older run is the last one, so it is the one judged. Bytes that are
+not valid text make their line one that is not used, like any other line that is not
+the sketch's.
 
 ## What a pass does not say
 
@@ -120,6 +129,9 @@ It cannot be judged when:
   reads three degrees too high passes when the range allows it.
 - **Anything about the time between two tries**, or about tries that are not in the
   capture.
+- **That the board kept running.** Tries after the last line are not counted as
+  missing, so a board that stopped early can pass. The answer says how many seconds
+  the lines cover: compare that with how long you captured.
 - **That the air is not at an end of the range.** At a true humidity of 100 % the
   check fails, because the driver gives the same number for a sensor that reads
   nonsense.
@@ -148,12 +160,12 @@ has run the sketch.
 2. **What counts as plausible** is what the sensor can report, without its two ends,
    and the range the caller gives. The studio plan does not say more.
 3. **Bosch's own driver, unchanged.** It needs no other library, and the build step
-   accepts none. Its licence, BSD-3-Clause, is beside it.
+   used here accepts none. Its licence, BSD-3-Clause, is beside it.
 4. **Any failed try fails the check.** A sensor that answers most of the time has a
    fault.
 5. **Only the last run is judged**, so a capture may begin before a restart. A note
-   says how many earlier runs there were. A device that restarts by itself shows only
-   in that note.
+   says how many earlier runs there were, and nothing in them fails the check. A
+   device that restarts by itself shows only in that note.
 6. **The driver's answer is not enough.** It does not check that a measurement ran.
    What the sensor holds after a reset would come out as a believable temperature, so
    the sketch looks at the sensor's status and at the raw values first.

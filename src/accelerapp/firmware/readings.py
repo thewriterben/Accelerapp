@@ -3,13 +3,15 @@ Checks the readings that the env-monitor-modules sketch prints.
 
 The sketch in ``project_sketches/env_monitor_modules`` prints one line about every
 ten seconds: a reading of its sensor, or why there is none. ``check_readings()``
-takes the text a serial monitor captured. It fails when a try gave no reading, when
-a reading is at an end of what the sensor can report, and when a reading is outside
-a range the caller expects.
+takes the text a serial monitor captured, and judges the lines since the board last
+started. It fails when a try gave no reading, when a reading is at an end of what
+the sensor can report or outside a range the caller expects, when another build than
+the caller's printed the lines, and when there are none.
 
 **What the device prints is untrusted.** It is read by a strict grammar, and no
-text from it is ever repeated: a result holds numbers and two hexadecimal numbers
-of fixed length. A line that is not in the grammar is counted, never shown.
+text from it is ever repeated: a result holds numbers and the build's SHA-256, which
+is 64 hexadecimal digits. A line that is neither blank nor in the grammar is counted,
+never shown.
 
 **A reading at an end of the sensor's range is not a measurement.** Bosch's driver
 cuts every result that lies beyond the range to the end of the range, so a sensor
@@ -37,7 +39,7 @@ SENSOR_RANGE: Mapping[str, Tuple[str, float, float]] = {
     "pressure": ("hPa", 300.0, 1100.0),
 }
 
-#: A longer capture is refused, not cut short. A line is about 230 characters, so a
+#: A longer capture is refused, not cut short. A line is about 240 characters, so a
 #: day at one line every ten seconds is about two million.
 MAX_CAPTURE = 4_000_000
 
@@ -96,8 +98,8 @@ class ReadingsResult:
     Everything but ``notes`` is about the last run in the capture: the lines since
     the board last started. ``elf_sha256`` names the build that printed them, and is
     ``None`` when the capture holds no line of the sketch. ``missing`` counts tries
-    whose line is not in the capture. ``seconds`` is from the first line of the run
-    in the capture to its last.
+    between the run's first line in the capture and its last that have no line there.
+    ``seconds`` is from that first line to that last one.
     """
 
     project_id: str

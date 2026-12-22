@@ -14,10 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   QT Py ESP32-S3, or why there is no reading. Every line names the build that
   printed it. It compiles, and no board has run it. Bosch's driver 3.5.1
   (BSD-3-Clause) is copied in unchanged.
-- `accelerapp readings-check CAPTURE`: checks a saved serial log of that sketch. It
-  fails when a try gave no reading, when a reading is at an end of what the sensor
-  can report, when it is outside a range given with `--temperature`, `--humidity` or
-  `--pressure`, and when `--elf` is another build than the one that printed the log.
+- `accelerapp readings-check CAPTURE`: checks a saved serial log of that sketch, from
+  the board's last start on. It fails when a try gave no reading, when a reading is
+  at an end of what the sensor can report, when it is outside a range given with
+  `--temperature`, `--humidity` or `--pressure`, when `--elf` is another build than
+  the one that printed the log, and when the log has no whole line of the sketch.
 - `accelerapp.firmware.readings`: the module behind it. `docs/READINGS_CHECK.md` has
   the rest.
 
