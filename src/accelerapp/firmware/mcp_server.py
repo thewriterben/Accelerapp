@@ -1,5 +1,5 @@
 """
-The firmware commands that only read, as tools for an assistant.
+The firmware commands as tools for an assistant: plans, builds, checks and upload calls.
 
 ``python -m accelerapp.firmware.mcp_server`` speaks the Model Context Protocol on its
 standard input and output. docs/FIRMWARE_MCP_SERVER.md has the tools and the variables
@@ -8,9 +8,9 @@ its environment has to set.
 A tool takes ids and names, never a path. The files are looked for in the folders the
 environment names, so the assistant says which project, and not which file.
 
-No tool writes a file or uploads anything. Two of them start one other program,
-OpenBuildCore's preview of a project, which says at which addresses each part can
-answer.
+No tool uploads anything. The two that build delete the last build and start
+``arduino-cli``. The others write no file, and two of them start OpenBuildCore's
+preview of a project, which says at which addresses each part can answer.
 """
 
 import json
@@ -35,7 +35,15 @@ from .build_plan import (
     plan_build,
     plan_bus_scan,
 )
-from .build_run import _project_sketch, checked_flash_command, checked_project_flash_command
+from .build_run import (
+    BuildFailed,
+    BuildRecord,
+    _project_sketch,
+    build_bus_scan,
+    build_project,
+    checked_flash_command,
+    checked_project_flash_command,
+)
 from .bus_scan import MAX_CAPTURE, BusScanRefused, BusScanResult, check_bus_scan
 from .bus_scan_result import result_bytes
 from .inputs import InputRefused, elf_sha256, look_up_board, read_capture
@@ -43,13 +51,14 @@ from .mcp_protocol import Server, Tool, ToolRefused
 from .readings import MAX_CAPTURE as MAX_READINGS_CAPTURE
 from .readings import ReadingsRefused, check_readings
 
-#: The variables that name a folder or, for the third, a file. Each is asked for when a
-#: tool needs it, so without one the other tools still work.
+#: The variables that name a folder or, for the third and the last, a file. Each is asked
+#: for when a tool needs it, so without one the other tools still work.
 OPENBUILDCORE = "ACCELERAPP_OPENBUILDCORE"
 OPENPARTSCORE = "ACCELERAPP_OPENPARTSCORE"
 REFUSAL_SPEC = "ACCELERAPP_REFUSAL_SPEC"
 WORK_FOLDER = "ACCELERAPP_WORK_FOLDER"
 BUILD_RECORDS = "ACCELERAPP_BUILD_RECORDS"
+ARDUINO_CLI = "ACCELERAPP_ARDUINO_CLI"
 
 #: A log of Oh-Ben-Claw's ``serial_monitor``, as the tool's answer names it: when it
 #: was saved, in milliseconds since 1970, and the name of the port. Oh-Ben-Claw's
@@ -213,6 +222,30 @@ def bus_scan_plan(board_id: str) -> Dict[str, Any]:
     return plan_bus_scan(board_id, _setting(WORK_FOLDER)).as_dict()
 
 
+def _built(build: Callable[..., BuildRecord], *inputs: Any) -> Dict[str, Any]:
+    """The record of a build. The last one is gone once the compile has started."""
+    try:
+        return build(*inputs, _path(ARDUINO_CLI)).as_dict()
+    except BuildFailed as failed:
+        raise ToolRefused(f"the build failed: {failed}")
+    except OSError as error:
+        raise ToolRefused(
+            f"the build failed: a file could not be read, written or deleted: {error}"
+        )
+
+
+def firmware_build(project_id: str, board_id: Optional[str] = None) -> Dict[str, Any]:
+    project = _project(project_id)
+    lookup = look_up_board(project.document, _path(OPENPARTSCORE), board_id)
+    target = (lookup.board_id, _setting(WORK_FOLDER), project.id)
+    record = _built(build_project, project.document.get("firmware"), *target)
+    return {**record, "board_lookup": lookup.as_dict()}
+
+
+def bus_scan_build(board_id: str) -> Dict[str, Any]:
+    return _built(build_bus_scan, board_id, _setting(WORK_FOLDER))
+
+
 def bus_scan_check(project_id: str, log: str) -> Dict[str, Any]:
     scan = _log(log)
     result, _ = _judge_scan(_project(project_id), scan)
@@ -282,6 +315,11 @@ _WHICH_BOARD = (
     " Leave board_id out at first. If the project's board can have several ids, the refusal "
     "names them, and a person has to say which one it is."
 )
+_BUILDS = (
+    " It takes about half a minute. It uploads nothing, and arduino-cli's own downloads are "
+    "blocked. An answer that starts with 'refused' has deleted nothing. After one that starts "
+    "with 'the build failed' the last build may be gone."
+)
 _THREE_ANSWERS = (
     " `passed` is true or false, and `problems` says why it is false. An answer that starts "
     "with 'cannot be judged' is neither."
@@ -294,6 +332,7 @@ def _tool(
     description: str,
     required: Sequence[str],
     optional: Sequence[str] = (),
+    deletes: bool = False,
 ) -> Tool:
     """A tool named after ``run``. What it refuses is told to the client after ``word``."""
 
@@ -306,7 +345,7 @@ def _tool(
             raise ToolRefused(f"{word}: a file could not be read: {error}")
 
     properties = {name: _ARGUMENTS[name] for name in (*required, *optional)}
-    return Tool(run.__name__, description, properties, tuple(required), told)
+    return Tool(run.__name__, description, properties, tuple(required), told, deletes)
 
 
 TOOLS = (
@@ -324,6 +363,25 @@ TOOLS = (
         "How the bus scan sketch is built for a board. That sketch prints which I2C addresses "
         "answer. Builds nothing. A refused board_id is answered with the ones there are.",
         ["board_id"],
+    ),
+    _tool(
+        firmware_build,
+        "refused",
+        "Compiles a project's firmware and gives the record of the build: the calls, the "
+        "versions, and the SHA-256 of each file. It deletes the project's last build first, "
+        "whichever board_id that was for." + _BUILDS + _WHICH_BOARD,
+        ["project_id"],
+        ["board_id"],
+        deletes=True,
+    ),
+    _tool(
+        bus_scan_build,
+        "refused",
+        "Compiles the bus scan sketch for a board and gives the record of the build: the calls, "
+        "the versions, and the SHA-256 of each file. It deletes the last build of a bus scan "
+        "first, whichever board that was for." + _BUILDS,
+        ["board_id"],
+        deletes=True,
     ),
     _tool(
         bus_scan_check,

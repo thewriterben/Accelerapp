@@ -15,9 +15,11 @@ is checked, what is deleted and what is not checked.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -57,6 +59,10 @@ RECORD_NAME = "build-record.json"
 RECORD_FORMAT = "accelerapp-build-record/2"
 LOG_NAME = "compile.log"
 _LOCK_NAME = "building"
+#: How many characters a failed compile's message has from each end of a long output.
+_LOG_PART = 2000
+#: ``arduino-cli`` colours its output, also in a file.
+_COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 #: ``arduino-cli`` calls the program by the sketch's name and this.
 _BINARY_SUFFIX = ".ino.bin"
 _TEST_SKETCHES = Path(__file__).parent / "test_sketches"
@@ -620,6 +626,28 @@ def _empty(folder: str) -> None:
     os.makedirs(folder)
 
 
+def _output(log_path: str) -> str:
+    """Where a compile's output is and what it says, for one who cannot open the file.
+
+    The first error is the one to read, and what stopped the build is at the end. So a
+    long output loses its middle.
+    """
+    try:
+        text = Path(log_path).read_text(encoding="utf-8", errors="replace")
+    except OSError as error:
+        return f"Its output is in {log_path}, which could not be read: {error}"
+    said = _COLOUR.sub("", text).strip()
+    if not said:
+        return f"Its output is in {log_path}, which is empty"
+    if len(said) > 2 * _LOG_PART:
+        # Without the line that each cut goes through.
+        start = said[:_LOG_PART].rsplit("\n", 1)[0]
+        end = said[-_LOG_PART:].split("\n", 1)[-1]
+        left_out = len(said) - len(start) - len(end)
+        said = f"{start}\n[characters left out: {left_out}]\n{end}"
+    return f"Its output is in {log_path}:\n{said}"
+
+
 def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
     _check_supported(plan)
     program = _check_program(program)
@@ -682,7 +710,7 @@ def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
                 stderr=subprocess.STDOUT,
             ).returncode
         if code != 0:
-            raise BuildFailed(f"the compile ended with {code}. Its output is in {log_path}")
+            raise BuildFailed(f"the compile ended with {code}. {_output(log_path)}")
         output_files = _files(plan.output_folder)
         binary = sketch.name + _BINARY_SUFFIX
         if binary not in [entry.path for entry in output_files]:
@@ -714,4 +742,7 @@ def _run(plan: BuildPlan, sketch: Path, program: Any) -> BuildRecord:
         os.replace(unfinished, record_path)
         return record
     finally:
-        os.rmdir(lock)
+        # When it cannot be removed, how the build ended is still what the caller has to
+        # know. The next build is refused then, and names the folder.
+        with contextlib.suppress(OSError):
+            os.rmdir(lock)

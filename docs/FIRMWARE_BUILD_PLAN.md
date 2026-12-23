@@ -53,10 +53,6 @@ key, `board_lookup`. Without it, `--board-id` is needed and no record is read.
 `firmware-build` takes the two in the same three ways as `firmware-plan`; the
 record it saves does not have `board_lookup`.
 
-An assistant can ask for what `firmware-plan`, `bus-scan-plan` and `flash-command`
-print, through `accelerapp.firmware.mcp_server` (`FIRMWARE_MCP_SERVER.md`). That
-server runs no build.
-
 Both use the manifest's `firmware` block and its `id`, and with
 `--parts` its bill of materials (`bom`) too. The manifest's `name` is display
 text and is not used.
@@ -65,6 +61,9 @@ Of the eleven project manifests in OpenBuildCore, as read on 2026-12-22, one has
 firmware block: `data/projects/env-monitor-modules.json`. In two `firmware` is
 `null`, and the other eight leave it out. For those ten the answer is a refusal:
 "the manifest has no firmware block".
+
+An assistant can use all five commands through `accelerapp.firmware.mcp_server`
+(`FIRMWARE_MCP_SERVER.md`), whose tools take ids and names instead of paths.
 
 ## Where things go
 
@@ -237,8 +236,9 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
 10. **Functions first, then commands, then a server.** The functions are the tool.
     The `click` commands made them reachable before it was decided whether
     Accelerapp gets an MCP server (OD-17 in the studio plan; Benji chose one on
-    2026-12-22). The server has tools for the commands that only read. Each is a
-    small wrapper around the same functions (`FIRMWARE_MCP_SERVER.md`).
+    2026-12-22). Each of the server's tools is a small wrapper around the same
+    functions (`FIRMWARE_MCP_SERVER.md`). The two that build came last, after Benji
+    chose on 2026-12-23 that a person is asked before every build.
 
 11. **A copy of the source is compiled, not the source.** The ESP32 core 4.0.0
     writes into the folder it compiles: its `platform.txt` copies the finished
@@ -528,8 +528,9 @@ see "For the slice that installs".
 9. **Deletes the last build**: its record, `build`, `out` and `copy`. Then copies
    `source` to `copy`. All board ids of one project share these folders, so building
    for one deletes what was built for another.
-10. Compiles, with the output in `compile.log`. One that leaves no program in `out`
-    is a failure too.
+10. Compiles, with the output in `compile.log`. When it fails, the message has that
+    output without colour codes, or the start and the end of one that is longer than
+    4,000 characters. A compile that leaves no program in `out` is a failure too.
 11. Writes and prints the record. It has no time in it, so two records of the same
     build are equal. A failed compile leaves no record.
 

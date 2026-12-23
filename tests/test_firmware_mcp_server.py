@@ -20,11 +20,12 @@ from click.testing import CliRunner
 
 from accelerapp import __version__
 from accelerapp.cli import main as cli
-from accelerapp.firmware import mcp_server
+from accelerapp.firmware import build_run, mcp_server
 from accelerapp.firmware.build_plan import BUS_SCAN_BOARD_IDS, display_lines, plan_build
 from accelerapp.firmware.inputs import InputRefused
 from accelerapp.firmware.mcp_protocol import Server, Tool, ToolRefused
 from accelerapp.firmware.mcp_server import (
+    ARDUINO_CLI,
     BUILD_RECORDS,
     OPENBUILDCORE,
     OPENPARTSCORE,
@@ -37,8 +38,12 @@ from .test_firmware_board_lookup import entry, record
 from .test_firmware_build_run import bench  # noqa: F401 (a fixture)
 from .test_firmware_build_run import (
     BOARD,
+    PROJECT,
+    PROJECT_BOARDS,
+    PROJECT_FOLDER,
     PROJECT_ID,
     PROJECT_SKETCH,
+    SKETCHES,
     build_for_upload,
     everything,
     firmware,
@@ -293,20 +298,25 @@ class Place:
         (self.logs / name).write_bytes(text.encode(encoding))
         return f"serial-logs/{name}"
 
-    def call(self, tool, **arguments):
-        """Whether the answer is an error, and its text.
-
-        No call may change a file, or start a program other than the preview's.
-        """
-        self.started.clear()
+    def ask(self, tool, **arguments):
+        """Whether the answer is an error, and its text."""
         params = {"name": tool, "arguments": arguments}
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
-        before = everything(self.base.parent)
         result = Server("test", "0", TOOLS).answer(json.dumps(request).encode())["result"]
-        assert everything(self.base.parent) == before
-        assert [program.command[5] for program in self.started] in ([], [str(self.script)])
         (content,) = result["content"]
         return result["isError"], content["text"]
+
+    def call(self, tool, **arguments):
+        """What :meth:`ask` gives, for a call that has to leave every file as it is.
+
+        Nor may it start a program other than the preview's.
+        """
+        self.started.clear()
+        before = everything(self.base.parent)
+        answer = self.ask(tool, **arguments)
+        assert everything(self.base.parent) == before
+        assert [program.command[5] for program in self.started] in ([], [str(self.script)])
+        return answer
 
     def answered(self, tool, **arguments):
         error, text = self.call(tool, **arguments)
@@ -335,6 +345,8 @@ def place(tmp_path, monkeypatch):
         REFUSAL_SPEC: place.spec,
         WORK_FOLDER: WORK,
         BUILD_RECORDS: place.logs.parent,
+        # Where the ``bench`` fixture puts its stand-in.
+        ARDUINO_CLI: tmp_path.resolve() / "arduino-cli.exe",
     }.items():
         monkeypatch.setenv(name, str(value))
     return place
@@ -347,12 +359,14 @@ def command(*arguments):
     return result.output
 
 
-def test_every_tool_only_reads_and_none_takes_a_path():
+def test_two_tools_say_they_delete_and_none_takes_a_path():
     tools = {tool.name: tool.as_dict() for tool in TOOLS}
     assert len(tools) == len(TOOLS)
     assert {name: sorted(tool["inputSchema"]["properties"]) for name, tool in tools.items()} == {
         "firmware_plan": ["board_id", "project_id"],
         "bus_scan_plan": ["board_id"],
+        "firmware_build": ["board_id", "project_id"],
+        "bus_scan_build": ["board_id"],
         "bus_scan_check": ["log", "project_id"],
         "readings_check": ["board_id", "humidity", "log", "pressure", "project_id", "temperature"],
         "bus_scan_flash_command": ["board_id", "port"],
@@ -363,7 +377,9 @@ def test_every_tool_only_reads_and_none_takes_a_path():
         schema = tool["inputSchema"]
         left_out = set(schema["properties"]) - set(schema["required"])
         assert left_out == (set() if "bus_scan" in name else optional & set(schema["properties"]))
-        assert tool["annotations"]["readOnlyHint"] is True
+        deletes = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False}
+        reads = {"readOnlyHint": True, "openWorldHint": False}
+        assert tool["annotations"] == (deletes if name in BUILDS else reads), name
         assert tool["description"] and all(
             argument["description"] for argument in schema["properties"].values()
         )
@@ -756,6 +772,152 @@ class TestUploadCalls:
         assert said.startswith("refused: ")
 
 
+#: What each tool that builds is called with, the variables it reads, and its folder.
+BUILDS = {
+    "firmware_build": (
+        {"project_id": PROJECT_ID, "board_id": BOARD},
+        [OPENBUILDCORE, OPENPARTSCORE, WORK_FOLDER, ARDUINO_CLI],
+        PROJECT_FOLDER,
+    ),
+    "bus_scan_build": ({"board_id": BOARD}, [WORK_FOLDER, ARDUINO_CLI], PROJECT),
+}
+
+
+class TestBuilds:
+    def ask(self, place, bench, tool, **changes):  # noqa: F811
+        """What a call answers, when ``arduino-cli`` makes the program it should."""
+        arguments = {**BUILDS[tool][0], **changes}
+        board = arguments["board_id"]
+        sketch = PROJECT_SKETCH if tool == "firmware_build" else SKETCHES[board]
+        bench.cli.outputs = {f"{sketch}.ino.bin": board.encode()}
+        return place.ask(tool, **arguments)
+
+    def built(self, place, bench, tool, **changes):  # noqa: F811
+        """The record a build answers with, and the one it saved."""
+        error, text = self.ask(place, bench, tool, **changes)
+        assert not error, text
+        folder = bench.base / BUILDS[tool][2]
+        assert not (folder / "building").exists()
+        return json.loads(text), json.loads((folder / "build-record.json").read_text("utf-8"))
+
+    @pytest.mark.parametrize("board", PROJECT_BOARDS)
+    def test_a_projects_is_the_one_the_command_makes(self, place, bench, board):  # noqa: F811
+        answer, saved = self.built(place, bench, "firmware_build", board_id=board)
+        printed = command(
+            *("firmware-build", place.manifest, "--board-id", board, "--parts", place.parts),
+            *("--work-folder", WORK, "--arduino-cli", bench.program),
+        )
+        assert answer == json.loads(printed)
+        assert answer.pop("board_lookup")["ref"] == "U1"
+        assert answer == saved
+
+    @pytest.mark.parametrize("board", SKETCHES)
+    def test_a_bus_scans_is_the_one_the_command_makes(self, place, bench, board):  # noqa: F811
+        answer, saved = self.built(place, bench, "bus_scan_build", board_id=board)
+        printed = command(
+            *("bus-scan-build", "--board-id", board),
+            *("--work-folder", WORK, "--arduino-cli", bench.program),
+        )
+        assert answer == saved == json.loads(printed)
+
+    def test_what_was_built_can_be_uploaded(self, place, bench, monkeypatch):  # noqa: F811
+        answer, _ = self.built(place, bench, "firmware_build")
+        monkeypatch.setattr(subprocess, "run", RUN)
+        target = {**BUILDS["firmware_build"][0], "port": "COM3"}
+        log = place.log(scan(SENSOR, DISPLAY))
+        upload = place.answered("project_flash_command", bus_scan_log=log, **target)
+        (program,) = answer["output_files"]
+        assert upload["build_record_reference"]["sha256"] == program["sha256"]
+
+    def test_two_ids_and_none_given_names_both(self, place, bench):  # noqa: F811
+        said = place.declined("firmware_build", project_id=PROJECT_ID)
+        assert said.startswith("refused: board_id: ")
+        assert all(board in said for board in PROJECT_BOARDS)
+        assert bench.cli.calls == []
+
+    def test_the_only_id_is_taken_when_none_is_given(self, place, bench):  # noqa: F811
+        only = PROJECT_BOARDS[1]
+        listed = record([entry(only, "the only one")], "4.0.0", id="boards/adafruit-qtpy-esp32s3")
+        place.board.write_text(json.dumps(listed), encoding="utf-8")
+        bench.cli.outputs = {f"{PROJECT_SKETCH}.ino.bin": b"program"}
+        error, text = place.ask("firmware_build", project_id=PROJECT_ID)
+        assert not error, text
+        assert json.loads(text)["board_id"] == only
+
+    @pytest.mark.parametrize("tool", BUILDS)
+    @pytest.mark.parametrize(
+        "change, why",
+        [
+            (lambda bench, folder: (folder / "building").mkdir(), "work_folder: "),
+            (lambda bench, folder: setattr(bench.cli, "platforms", []), "installed: "),
+            (lambda bench, folder: bench.program.unlink(), "arduino_cli: "),
+        ],
+        ids=["another build is running", "the core is not installed", "no arduino-cli"],
+    )
+    def test_a_refusal_deletes_nothing(self, place, bench, tool, change, why):  # noqa: F811
+        self.built(place, bench, tool)
+        change(bench, bench.base / BUILDS[tool][2])
+        before = len(bench.cli.calls)
+        # This fails when a file is gone, or is not what it was.
+        said = place.declined(tool, **BUILDS[tool][0])
+        assert said.startswith(f"refused: {why}")
+        # The stand-in makes the same files every time, so they cannot show a compile.
+        assert "compile" not in bench.cli.words()[before:]
+
+    @pytest.mark.parametrize("tool", BUILDS)
+    def test_a_compile_that_fails_says_how_it_ended(self, place, bench, tool):  # noqa: F811
+        self.built(place, bench, tool)
+        bench.cli.compile_code, bench.cli.printed = 1, b"no space left on device\n"
+        folder = bench.base / BUILDS[tool][2]
+        assert self.ask(place, bench, tool) == (
+            True,
+            "the build failed: the compile ended with 1. Its output is in "
+            f"{folder / 'compile.log'}:\nno space left on device",
+        )
+        assert not (folder / "build-record.json").exists()
+        assert not (folder / "building").exists()
+
+    @pytest.mark.parametrize("tool", BUILDS)
+    def test_a_file_error_is_a_failed_build(self, place, bench, tool, monkeypatch):  # noqa: F811
+        def full(*_):
+            raise OSError("no space left")
+
+        monkeypatch.setattr(build_run.os, "replace", full)
+        assert self.ask(place, bench, tool) == (
+            True,
+            "the build failed: a file could not be read, written or deleted: no space left",
+        )
+        assert not (bench.base / BUILDS[tool][2] / "building").exists()
+
+    @pytest.mark.parametrize("tool", BUILDS)
+    def test_a_program_that_fails_before_the_compile(self, place, bench, tool):  # noqa: F811
+        self.built(place, bench, tool)
+        bench.cli.question_code = 7
+        before = len(bench.cli.calls)
+        said = place.declined(tool, **BUILDS[tool][0])
+        assert said.startswith("the build failed: arduino-cli version ")
+        assert said.endswith(" ended with 7: went wrong")
+        assert "compile" not in bench.cli.words()[before:]
+        assert not (bench.base / BUILDS[tool][2] / "building").exists()
+
+    @pytest.mark.parametrize("tool", BUILDS)
+    def test_it_asks_for_what_it_needs_and_no_more(
+        self, place, bench, tool, monkeypatch  # noqa: F811
+    ):
+        arguments, needs, _ = BUILDS[tool]
+        for name in VARIABLES - set(needs):
+            monkeypatch.delenv(name)
+        self.built(place, bench, tool)
+        for name in needs:
+            with monkeypatch.context() as patch:
+                patch.delenv(name)
+                said = place.declined(tool, **arguments)
+            assert said == f"refused: {name} is not set in this server's configuration"
+        monkeypatch.setenv(ARDUINO_CLI, "arduino-cli.exe")
+        said = place.declined(tool, **arguments)
+        assert said == f"refused: {ARDUINO_CLI} is not a full path: arduino-cli.exe"
+
+
 #: What each tool that needs no build is called with, and the variables it reads.
 NEEDS = {
     "firmware_plan": (
@@ -768,7 +930,8 @@ NEEDS = {
         [OPENBUILDCORE, OPENPARTSCORE, REFUSAL_SPEC, BUILD_RECORDS],
     ),
 }
-VARIABLES = {OPENBUILDCORE, OPENPARTSCORE, REFUSAL_SPEC, WORK_FOLDER, BUILD_RECORDS}
+FOLDERS = {OPENBUILDCORE, OPENPARTSCORE, REFUSAL_SPEC, BUILD_RECORDS}
+VARIABLES = {*FOLDERS, WORK_FOLDER, ARDUINO_CLI}
 
 
 class TestSettings:
@@ -789,7 +952,7 @@ class TestSettings:
                     said = place.declined(tool, **arguments)
                 assert f"{name} is not set in this server's configuration" in said
 
-    @pytest.mark.parametrize("name", sorted(VARIABLES - {WORK_FOLDER}))
+    @pytest.mark.parametrize("name", sorted(FOLDERS))
     def test_a_folder_that_is_not_a_full_path(self, place, monkeypatch, name):
         place.log(scan(SENSOR, DISPLAY))
         monkeypatch.setenv(name, "somewhere")
