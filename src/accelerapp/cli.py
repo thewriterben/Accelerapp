@@ -2,7 +2,6 @@
 Command-line interface for Accelerapp.
 """
 
-import hashlib
 import json
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,7 +10,6 @@ import click
 
 from . import __version__
 from .core import AccelerappCore
-from .firmware.board_lookup import board_of, look_up_board_id
 from .firmware.build_plan import (
     BuildPlanRefused,
     display_lines,
@@ -27,6 +25,7 @@ from .firmware.build_run import (
 )
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
 from .firmware.bus_scan_result import ResultNotSaved, check_new_file, result_bytes, save_result
+from .firmware.inputs import InputRefused, elf_sha256, look_up_board, read_capture, read_json
 from .firmware.readings import MAX_CAPTURE as MAX_READINGS_CAPTURE
 from .firmware.readings import ReadingsRefused, check_readings
 
@@ -178,28 +177,6 @@ def info():
     click.echo("  https://github.com/thewriterben/Accelerapp")
 
 
-def _read_json(path):
-    try:
-        # Bytes, so that json finds the encoding.
-        return json.loads(Path(path).read_bytes())
-    except (ValueError, RecursionError) as error:
-        raise click.ClickException(f"{path} is not JSON: {error}")
-    except OSError as error:
-        raise click.ClickException(f"{path} cannot be read: {error.strerror}")
-
-
-def _look_up_board(document, parts, board_id):
-    """The board id for a manifest, from OpenPartsCore's record of its board."""
-    board = board_of(document)
-    folder = Path(parts) / "data" / "boards"
-    if not folder.is_dir():
-        raise click.ClickException(f"{parts} is not an OpenPartsCore folder: no data/boards in it")
-    path = folder / f"{board.slug}.json"
-    if not path.is_file():
-        raise click.ClickException(f"{parts} has no record of {board.part_id}")
-    return look_up_board_id(document, _read_json(path), board_id)
-
-
 def _project_options(command):
     """A project manifest, and the two ways to say which board id it is for."""
     for option in (
@@ -224,12 +201,15 @@ def _project(manifest, board_id, parts):
     """The manifest, the board id to build for, and its lookup when there was one."""
     if board_id is None and parts is None:
         raise click.UsageError("Give --board-id, --parts, or both.")
-    document = _read_json(manifest)
-    if not isinstance(document, dict):
-        raise click.ClickException(f"{manifest} is not a project manifest")
-    if parts is None:
-        return document, board_id, None
-    lookup = _look_up_board(document, parts, board_id)
+    try:
+        document = read_json(manifest)
+        if not isinstance(document, dict):
+            raise InputRefused(f"{manifest} is not a project manifest")
+        if parts is None:
+            return document, board_id, None
+        lookup = look_up_board(document, parts, board_id)
+    except InputRefused as refused:
+        raise click.ClickException(str(refused))
     return document, lookup.board_id, lookup
 
 
@@ -394,19 +374,6 @@ class _Judgement(click.Command):
             raise click.UsageError("interrupted")
 
 
-def _read_capture(path, longest):
-    """Read what a serial monitor captured, as bytes and as text."""
-    # A character is at most four bytes in UTF-8 and UTF-16, so a file cut here is
-    # still over the limit once decoded, and the check refuses it.
-    try:
-        with open(path, "rb") as stream:
-            data = stream.read(4 * longest + 4)
-    except OSError:
-        raise click.UsageError(f"{path} cannot be read")
-    encoding = "utf-16" if data[:2] in (b"\xff\xfe", b"\xfe\xff") else "utf-8-sig"
-    return data, data.decode(encoding, errors="replace")
-
-
 @main.command("bus-scan-check", cls=_Judgement)
 @click.argument("capture", type=click.Path(exists=True, dir_okay=False))
 @click.option(
@@ -454,7 +421,10 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
             raise click.UsageError(f"{path} is not JSON")
         except OSError:
             raise click.UsageError(f"{path} cannot be read")
-    data, text = _read_capture(capture, MAX_CAPTURE)
+    try:
+        data, text = read_capture(capture, MAX_CAPTURE)
+    except InputRefused as refused:
+        raise click.UsageError(str(refused))
     try:
         result = check_bus_scan(text, *documents)
     except BusScanRefused as refused:
@@ -485,22 +455,6 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
         raise SystemExit(1)
 
 
-def _elf_sha256(path):
-    """The SHA-256 of a build's ELF file, which is the name the program prints."""
-    digest = hashlib.sha256()
-    try:
-        with open(path, "rb") as stream:
-            block = stream.read(1 << 20)
-            if not block.startswith(b"\x7fELF"):
-                raise click.UsageError(f"--elf: {path} is not an ELF file")
-            while block:
-                digest.update(block)
-                block = stream.read(1 << 20)
-    except OSError:
-        raise click.UsageError(f"--elf: {path} cannot be read")
-    return digest.hexdigest()
-
-
 @main.command("readings-check", cls=_Judgement)
 @click.argument("capture", type=click.Path(exists=True, dir_okay=False))
 @click.option(
@@ -528,8 +482,14 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json):
     """
     given = {"temperature": temperature, "humidity": humidity, "pressure": pressure}
     expected = {name: limits for name, limits in given.items() if limits is not None}
-    build = None if elf is None else _elf_sha256(elf)
-    _, text = _read_capture(capture, MAX_READINGS_CAPTURE)
+    try:
+        build = None if elf is None else elf_sha256(elf)
+    except InputRefused as refused:
+        raise click.UsageError(f"--elf: {refused}")
+    try:
+        _, text = read_capture(capture, MAX_READINGS_CAPTURE)
+    except InputRefused as refused:
+        raise click.UsageError(str(refused))
     try:
         result = check_readings(text, expected, build)
     except ReadingsRefused as refused:
