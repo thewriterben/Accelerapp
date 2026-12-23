@@ -15,15 +15,11 @@ from click.testing import CliRunner
 
 from accelerapp import __version__
 from accelerapp.cli import main
-from accelerapp.firmware import bus_scan_result
+from accelerapp.firmware import kept_result
 from accelerapp.firmware.build_plan import BuildPlanRefused
 from accelerapp.firmware.bus_scan import MAX_CAPTURE
-from accelerapp.firmware.bus_scan_result import (
-    ResultNotSaved,
-    check_new_file,
-    check_passed,
-    save_result,
-)
+from accelerapp.firmware.bus_scan_result import check_passed
+from accelerapp.firmware.kept_result import ResultNotSaved, check_new_file, save_result
 
 from .test_firmware_bus_scan import DISPLAY, FIXTURES, SENSOR, scan
 
@@ -265,7 +261,7 @@ class TestWhereItGoes:
     def test_a_file_that_appears_in_between_is_not_replaced(self, tmp_path, monkeypatch):
         saved = tmp_path / "scan.json"
         saved.write_bytes(b"theirs")
-        monkeypatch.setattr(bus_scan_result, "check_new_file", os.path.basename)
+        monkeypatch.setattr(kept_result, "check_new_file", os.path.basename)
         with pytest.raises(ResultNotSaved, match="cannot be created"):
             save_result(str(saved), b"ours")
         assert saved.read_bytes() == b"theirs"
@@ -289,7 +285,7 @@ class TestWhereItGoes:
         def opening(path, mode):
             return Broken(open(path, mode), step, error)
 
-        monkeypatch.setattr(bus_scan_result, "open", opening, raising=False)
+        monkeypatch.setattr(kept_result, "open", opening, raising=False)
         with pytest.raises(raised):
             save_result(str(tmp_path / "scan.json"), b"{}\n")
         assert os.listdir(tmp_path) == []
@@ -303,7 +299,7 @@ class TestWhereItGoes:
         def held(_):
             raise PermissionError(13, "Permission denied")
 
-        monkeypatch.setattr(bus_scan_result, "open", opening, raising=False)
+        monkeypatch.setattr(kept_result, "open", opening, raising=False)
         monkeypatch.setattr(os, "remove", held)
         with pytest.raises(ResultNotSaved, match="cannot be written: No space left"):
             save_result(str(tmp_path / "scan.json"), b"{}\n")

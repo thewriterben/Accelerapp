@@ -9,10 +9,12 @@ A tool takes ids and names, never a path. The files are looked for in the folder
 environment names, so the assistant says which project, and not which file.
 
 No tool uploads anything. The two that build delete the last build and start
-``arduino-cli``. The others write no file, and two of them start OpenBuildCore's
-preview of a project, which says at which addresses each part can answer.
+``arduino-cli``. The two that judge a log keep each result in a file of its own. The
+others write no file. What judges a bus scan also starts OpenBuildCore's preview of the
+project, which says at which addresses each part can answer.
 """
 
+import hashlib
 import json
 import os
 import re
@@ -24,6 +26,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .. import __version__
+from . import bus_scan_result, readings_result
 from .board_lookup import BoardLookup
 from .build_plan import (
     BUS_SCAN_PROJECT_ID,
@@ -45,8 +48,8 @@ from .build_run import (
     checked_project_flash_command,
 )
 from .bus_scan import MAX_CAPTURE, BusScanRefused, BusScanResult, check_bus_scan
-from .bus_scan_result import result_bytes
-from .inputs import InputRefused, elf_sha256, look_up_board, read_capture
+from .inputs import InputRefused, look_up_board, read_capture, read_elf, read_program
+from .kept_result import ResultNotSaved, save_once
 from .mcp_protocol import Server, Tool, ToolRefused
 from .readings import MAX_CAPTURE as MAX_READINGS_CAPTURE
 from .readings import ReadingsRefused, check_readings
@@ -65,6 +68,9 @@ ARDUINO_CLI = "ACCELERAPP_ARDUINO_CLI"
 #: configuration allows no other port names.
 _LOG_FOLDER = "serial-logs"
 _LOG = re.compile(rf"(?:{_LOG_FOLDER}/)?(serial-([0-9]{{1,13}})-[a-z0-9_-]{{1,32}}\.log)")
+#: Where the two checks keep their results, in the same folder. A build record's own files
+#: are the ones that end in .jsonl, so it takes no notice of either.
+_RESULT_FOLDER = "check-results"
 
 #: A preview takes a quarter of a second. This ends one that would never finish.
 _PREVIEW_SECONDS = 60
@@ -129,6 +135,8 @@ class _Log:
     """A log ``serial_monitor`` saved."""
 
     path: Path
+    #: The number in its name: the milliseconds from 1970 to when it was saved.
+    number: str
     saved: datetime
 
     def as_dict(self) -> Dict[str, Any]:
@@ -146,7 +154,8 @@ def _log(name: str) -> _Log:
             f"with, such as {_LOG_FOLDER}/serial-1766450000000-qtpy.log"
         )
     path = _path(BUILD_RECORDS) / _LOG_FOLDER / match.group(1)
-    return _Log(path, datetime.fromtimestamp(int(match.group(2)) / 1000, timezone.utc))
+    saved = datetime.fromtimestamp(int(match.group(2)) / 1000, timezone.utc)
+    return _Log(path, match.group(2), saved)
 
 
 def _why_no_preview(run: "subprocess.CompletedProcess[bytes]") -> str:
@@ -161,12 +170,13 @@ def _why_no_preview(run: "subprocess.CompletedProcess[bytes]") -> str:
     return (written.splitlines() or ["it does not say why"])[-1][:1000]
 
 
-def _preview(project: _Project) -> Tuple[bytes, Any]:
-    """OpenBuildCore's preview of a project, as bytes and as what they say."""
+def _preview(project: _Project, day: date) -> Tuple[bytes, Any]:
+    """OpenBuildCore's preview of a project for a day, as bytes and as what they say."""
     checkout = _path(OPENBUILDCORE)
     options = {
-        # The two dates are about prices and shops, which nothing here reads.
-        "--as-of": date.today().isoformat(),
+        # These two are about prices and shops, which nothing here reads. The day is in
+        # what the preview prints, though, and so in the hash a kept result has of it.
+        "--as-of": day.isoformat(),
         "--max-age-days": "30",
         "--parts": str(_path(OPENPARTSCORE)),
         "--spec": str(_path(REFUSAL_SPEC)),
@@ -203,10 +213,27 @@ def _preview(project: _Project) -> Tuple[bytes, Any]:
 def _judge_scan(project: _Project, log: _Log) -> Tuple[BusScanResult, List[Tuple[str, bytes]]]:
     """The result, and what was judged: the name and the bytes of each input."""
     data, text = read_capture(log.path, MAX_CAPTURE)
-    output, preview = _preview(project)
+    # Not today, so that the same log has the same result on any day.
+    output, preview = _preview(project, log.saved.date())
     result = check_bus_scan(text, project.document, preview)
     judged = [(log.path.name, data), (project.path.name, project.data), ("preview.json", output)]
     return result, judged
+
+
+def _keep(check: str, log: _Log, data: bytes) -> Dict[str, str]:
+    """Keep a check's result beside the logs, and give a build record's reference to it.
+
+    The name has the log's number and the start of the result's own SHA-256, so a result
+    that differs gets a file of its own, and the same one is not written twice. The port's
+    name is left out: a build record refuses an id with a word such as "token" in it.
+    """
+    folder = _path(BUILD_RECORDS) / _RESULT_FOLDER
+    name = f"{check}-{log.number}-{hashlib.sha256(data).hexdigest()[:12]}.json"
+    try:
+        folder.mkdir(exist_ok=True)
+    except OSError as error:
+        raise ResultNotSaved(f"the folder {folder} cannot be made: {error.strerror}")
+    return {**save_once(str(folder / name), data), "id": f"{_RESULT_FOLDER}/{name}"}
 
 
 def _upload(arguments: List[str], reference: Dict[str, str]) -> Dict[str, Any]:
@@ -248,8 +275,10 @@ def bus_scan_build(board_id: str) -> Dict[str, Any]:
 
 def bus_scan_check(project_id: str, log: str) -> Dict[str, Any]:
     scan = _log(log)
-    result, _ = _judge_scan(_project(project_id), scan)
-    return {**result.as_dict(), **scan.as_dict()}
+    result, judged = _judge_scan(_project(project_id), scan)
+    kept = bus_scan_result.result_bytes(result, *judged, version=__version__)
+    reference = _keep("bus-scan", scan, kept)
+    return {**result.as_dict(), **scan.as_dict(), "build_record_reference": reference}
 
 
 def readings_check(
@@ -258,12 +287,18 @@ def readings_check(
     project, printed = _project(project_id), _log(log)
     plan, _ = _plan(project, board_id)
     sketch = _project_sketch(project.document["firmware"], plan.board_id)
-    build = elf_sha256(Path(plan.output_folder) / f"{sketch.name}.ino.elf")
-    _, text = read_capture(printed.path, MAX_READINGS_CAPTURE)
-    answer = check_readings(text, ranges, build).as_dict()
+    built = Path(plan.output_folder) / f"{sketch.name}.ino.elf"
+    elf = read_elf(built)
+    program = read_program(built, elf["sha256"])
+    data, text = read_capture(printed.path, MAX_READINGS_CAPTURE)
+    result = check_readings(text, ranges, elf["sha256"])
+    judged = ((printed.path.name, data), elf, program)
+    kept = readings_result.result_bytes(result, *judged, version=__version__)
+    reference = _keep("readings", printed, kept)
+    answer = result.as_dict()
     # This is the board's name in the log. In the other answers board_id is Arduino's id.
     answer["board"] = answer.pop("board_id")
-    return {**answer, **printed.as_dict()}
+    return {**answer, **printed.as_dict(), "build_record_reference": reference}
 
 
 def bus_scan_flash_command(board_id: str, port: str) -> Dict[str, Any]:
@@ -280,7 +315,7 @@ def project_flash_command(
     result, judged = _judge_scan(project, scan)
     if not result.passed:
         raise InputRefused("the bus scan did not pass: " + "; ".join(result.problems))
-    kept = result_bytes(result, *judged, version=__version__)
+    kept = bus_scan_result.result_bytes(result, *judged, version=__version__)
     target = (lookup.board_id, port, plan.output_folder, plan.work_folder)
     upload = _upload(*checked_project_flash_command(project.data, kept, *target))
     return {**upload, **scan.as_dict()}
@@ -324,6 +359,10 @@ _THREE_ANSWERS = (
     " `passed` is true or false, and `problems` says why it is false. An answer that starts "
     "with 'cannot be judged' is neither."
 )
+_KEPT = (
+    " The result is kept in a file, passed or failed, and `build_record_reference` is the "
+    "reference to that file for a build record."
+)
 
 
 def _tool(
@@ -332,6 +371,7 @@ def _tool(
     description: str,
     required: Sequence[str],
     optional: Sequence[str] = (),
+    adds: bool = False,
     deletes: bool = False,
 ) -> Tool:
     """A tool named after ``run``. What it refuses is told to the client after ``word``."""
@@ -341,11 +381,13 @@ def _tool(
             return run(**arguments)
         except (InputRefused, BuildPlanRefused, BusScanRefused, ReadingsRefused) as refused:
             raise ToolRefused(f"{word}: {refused}")
+        except ResultNotSaved as refused:
+            raise ToolRefused(f"{word}: the result was not kept: {refused}")
         except OSError as error:
             raise ToolRefused(f"{word}: a file could not be read: {error}")
 
     properties = {name: _ARGUMENTS[name] for name in (*required, *optional)}
-    return Tool(run.__name__, description, properties, tuple(required), told, deletes)
+    return Tool(run.__name__, description, properties, tuple(required), told, adds, deletes)
 
 
 TOOLS = (
@@ -388,18 +430,20 @@ TOOLS = (
         "cannot be judged",
         "Whether every part a project needs answered in a log of the bus scan sketch. The "
         "project is taken as it is now. The wiring is not: it may have changed since "
-        "`log_saved`." + _THREE_ANSWERS,
+        "`log_saved`." + _THREE_ANSWERS + _KEPT,
         ["project_id", "log"],
+        adds=True,
     ),
     _tool(
         readings_check,
         "cannot be judged",
         "Whether the readings in a log of a project's sketch are ones its sensor can report, "
-        "are in the ranges given, and come from the project's last build." + _THREE_ANSWERS
+        "are in the ranges given, and come from the project's last build." + _THREE_ANSWERS + _KEPT
         # The board matters here only for where the build is.
         + _WHICH_BOARD,
         ["project_id", "log"],
         ["board_id", "temperature", "humidity", "pressure"],
+        adds=True,
     ),
     _tool(
         bus_scan_flash_command,

@@ -36,7 +36,7 @@ class _RequestRefused(Exception):
 
 @dataclass(frozen=True)
 class Tool:
-    """A tool, which changes nothing unless :attr:`deletes` is true."""
+    """A tool, which changes nothing unless :attr:`adds` or :attr:`deletes` is true."""
 
     name: str
     description: str
@@ -46,15 +46,19 @@ class Tool:
     #: Takes the arguments by name. Returns what JSON can hold, or raises
     #: :class:`ToolRefused`.
     run: Callable[..., Any]
+    #: Whether it adds files, and deletes or replaces none.
+    adds: bool = False
     #: Whether it deletes files, as one that replaces them does. The client is told, so
     #: that it can ask a person before each call.
     deletes: bool = False
 
     def as_dict(self) -> Dict[str, Any]:
         """The tool as the client is told of it."""
-        hints = {"readOnlyHint": not self.deletes, "openWorldHint": False}
-        if self.deletes:
-            hints["destructiveHint"] = True
+        changes = self.adds or self.deletes
+        hints = {"readOnlyHint": not changes, "openWorldHint": False}
+        if changes:
+            # A client takes it for true when it is left out.
+            hints["destructiveHint"] = self.deletes
         return {
             "name": self.name,
             "description": self.description,

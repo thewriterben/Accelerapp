@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Kept results of the two checks
+
+- `accelerapp readings-check --save FILE`: keeps the result, passed or failed, in a new
+  JSON file, and prints a reference to it for Oh-Ben-Claw's build record. The file names
+  the log and the build, with the SHA-256 of the ELF file and of the program. It needs
+  `--elf`, with the build's `.bin` file beside it (`docs/READINGS_CHECK.md`).
+- The MCP server's `bus_scan_check` and `readings_check`: keep each result in such a
+  file, in `check-results` beside the `serial-logs` of the build record's folder, and
+  give the reference under `build_record_reference`. They tell the client that they add
+  something and delete nothing. The same log with the same inputs gives the same file,
+  on any day, and a kept file is never changed. `readings_check` needs the build's `.bin`
+  file for this, beside its ELF file (`docs/FIRMWARE_MCP_SERVER.md`, "Kept results").
+- The MCP server has OpenBuildCore's preview made as of the day the log was saved, and
+  no longer as of the day of the call.
+
 ### Added - Bus scan for the XIAO Robot Board
 
 - `src/accelerapp/firmware/test_sketches/bus_scan_xiao_robot_board`: a test sketch for
@@ -29,11 +44,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   plans and the builds of a project and of the bus scan, the checks of a bus scan and
   of readings, and the two upload calls as text. No tool uploads anything or opens a
   port. The two that build delete the last build first, and tell the client that they
-  delete, so that it can ask a person before each call. The others write no file. The
-  server starts `arduino-cli` for a build, and OpenBuildCore's `plan_build.py` for a
-  current preview. No tool takes a path: a log goes by the name that Oh-Ben-Claw's
-  `serial_monitor` kept it under, and the folders come from the server's environment.
-  It adds no dependency (`docs/FIRMWARE_MCP_SERVER.md`).
+  delete, so that it can ask a person before each call. The two checks keep their
+  results, and the others write no file. The server starts `arduino-cli` for a build,
+  and OpenBuildCore's `plan_build.py` for a preview. No tool takes a path: a
+  log goes by the name that Oh-Ben-Claw's `serial_monitor` kept it under, and the
+  folders come from the server's environment. It adds no dependency
+  (`docs/FIRMWARE_MCP_SERVER.md`).
 - `accelerapp firmware-build` and `bus-scan-build`: when the compile fails, the message
   has its output, without colour codes, or the start and the end of a long one. It had
   only the path of the file. A `building` folder that cannot be removed afterwards no

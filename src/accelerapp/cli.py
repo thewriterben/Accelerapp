@@ -10,6 +10,7 @@ import click
 
 from . import __version__
 from .core import AccelerappCore
+from .firmware import bus_scan_result, readings_result
 from .firmware.build_plan import (
     BuildPlanRefused,
     display_lines,
@@ -24,8 +25,15 @@ from .firmware.build_run import (
     checked_project_flash_command,
 )
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
-from .firmware.bus_scan_result import ResultNotSaved, check_new_file, result_bytes, save_result
-from .firmware.inputs import InputRefused, elf_sha256, look_up_board, read_capture, read_json
+from .firmware.inputs import (
+    InputRefused,
+    look_up_board,
+    read_capture,
+    read_elf,
+    read_json,
+    read_program,
+)
+from .firmware.kept_result import ResultNotSaved, check_new_file, save_result
 from .firmware.readings import MAX_CAPTURE as MAX_READINGS_CAPTURE
 from .firmware.readings import ReadingsRefused, check_readings
 
@@ -432,7 +440,8 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
     output, reference = result.as_dict(), None
     if save is not None:
         names = [Path(path).name for path in (capture, manifest, preview)]
-        kept = result_bytes(result, *zip(names, [data, *contents]), version=__version__)
+        judged = zip(names, [data, *contents])
+        kept = bus_scan_result.result_bytes(result, *judged, version=__version__)
         try:
             reference = save_result(save, kept)
         except ResultNotSaved as refused:
@@ -466,7 +475,13 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
 @click.option("--humidity", type=(float, float), metavar="LOW HIGH", help="Expected, in %")
 @click.option("--pressure", type=(float, float), metavar="LOW HIGH", help="Expected, in hPa")
 @click.option("--json", "as_json", is_flag=True, help="Print the result as JSON")
-def readings_check(capture, elf, temperature, humidity, pressure, as_json):
+@click.option(
+    "--save",
+    type=click.Path(),
+    help="Keep the result, passed or failed, in this new .json file, for a build record. "
+    "Needs --elf, with the build's .bin file beside it",
+)
+def readings_check(capture, elf, temperature, humidity, pressure, as_json, save):
     """
     Check the readings a sensor sketch printed.
 
@@ -477,25 +492,43 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json):
     give. A range you give is checked as well, and both its ends are inside it.
 
     Ends with 0 when the check passes and 1 when it fails. Ends with 2 when it
-    cannot be judged, when a file cannot be read, when the command is given wrongly,
-    and when it is interrupted.
+    cannot be judged, when a file cannot be read, when the result cannot be saved,
+    passed or failed, when the command is given wrongly, and when it is interrupted.
     """
+    if save is not None:
+        if elf is None:
+            raise click.UsageError("--save: needs --elf: a kept result names the build")
+        # Before the files are read and judged. save_result() checks again.
+        try:
+            check_new_file(save)
+        except ResultNotSaved as refused:
+            raise click.UsageError(f"--save: {refused}")
     given = {"temperature": temperature, "humidity": humidity, "pressure": pressure}
     expected = {name: limits for name, limits in given.items() if limits is not None}
     try:
-        build = None if elf is None else elf_sha256(elf)
+        built = None if elf is None else read_elf(elf)
+        program = None if save is None else read_program(elf, built["sha256"])
     except InputRefused as refused:
         raise click.UsageError(f"--elf: {refused}")
     try:
-        _, text = read_capture(capture, MAX_READINGS_CAPTURE)
+        data, text = read_capture(capture, MAX_READINGS_CAPTURE)
     except InputRefused as refused:
         raise click.UsageError(str(refused))
     try:
-        result = check_readings(text, expected, build)
+        result = check_readings(text, expected, built and built["sha256"])
     except ReadingsRefused as refused:
         raise click.UsageError(f"cannot be judged: {refused}")
+    output, reference = result.as_dict(), None
+    if save is not None:
+        judged = ((Path(capture).name, data), built, program)
+        kept = readings_result.result_bytes(result, *judged, version=__version__)
+        try:
+            reference = save_result(save, kept)
+        except ResultNotSaved as refused:
+            raise click.UsageError(f"--save: {refused}")
+        output["reference"] = reference
     if as_json:
-        click.echo(json.dumps(result.as_dict(), indent=2))
+        click.echo(json.dumps(output, indent=2))
     else:
         if result.elf_sha256 is not None:
             click.echo(f"build: ELF SHA-256 {result.elf_sha256}")
@@ -513,6 +546,8 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json):
             click.echo(f"problem: {problem}")
         for note in result.notes:
             click.echo(f"note: {note}")
+        if reference is not None:
+            click.echo(f"saved, build record reference: {json.dumps(reference)}")
         click.echo("passed" if result.passed else "failed")
     if not result.passed:
         raise SystemExit(1)
