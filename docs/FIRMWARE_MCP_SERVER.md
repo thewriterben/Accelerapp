@@ -39,7 +39,7 @@ one works without it. A tool that needs one that is not set says which.
 | `firmware_plan` | `project_id`, `board_id` | What `accelerapp firmware-plan --parts` prints |
 | `bus_scan_plan` | `board_id` | What `accelerapp bus-scan-plan` prints |
 | `bus_scan_check` | `project_id`, `log` | What `accelerapp bus-scan-check --json` prints, for a preview made at the call |
-| `readings_check` | `project_id`, `log`, `board_id`, `temperature`, `humidity`, `pressure` | What `accelerapp readings-check --json` prints, with `--elf` for the project's last build |
+| `readings_check` | `project_id`, `log`, `board_id`, `temperature`, `humidity`, `pressure` | What `accelerapp readings-check --json` prints, with `--elf` for the project's last build. The board's name in the log is under `board`, which the command calls `board_id` |
 | `bus_scan_flash_command` | `board_id`, `port` | The upload call of the last `bus-scan-build` |
 | `project_flash_command` | `project_id`, `port`, `bus_scan_log`, `board_id` | The upload call of the project's last `firmware-build` |
 
@@ -69,6 +69,9 @@ one works without it. A tool that needs one that is not set says which.
 
 Which checks pass, fail or cannot be judged is in `BUS_SCAN.md` and
 `READINGS_CHECK.md`, under "Outcomes".
+
+When OpenBuildCore's preview ends with an error, the answer has the last line of what
+it wrote. The server's error output has all of it.
 
 `project_flash_command` cannot know whether the board has been wired differently
 since the log was saved. `log_saved` is in its answer for that reason.
@@ -102,7 +105,7 @@ since the log was saved. `log_saved` is in its answer for that reason.
    takes any id that is well formed, and `flash-command` compares it only with the last
    build's. The server takes only an id that the board's OpenPartsCore record lists.
 
-6. **No tool builds yet.** A build writes files and can take minutes. Whether an
+6. **No tool builds yet.** A build starts a compiler and writes files. Whether an
    assistant may start one, and with whose approval, is a decision of its own.
 
 ## What has been tried

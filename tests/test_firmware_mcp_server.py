@@ -540,8 +540,9 @@ class TestPreview:
         "script, says",
         [
             (f"print('{DECLINED}'); raise SystemExit(1)", "(exit code 1): no list; no part"),
-            ("raise SystemExit(1)", "(exit code 1): "),
+            ("raise SystemExit(1)", "(exit code 1): it does not say why"),
             ("import sys; print('no such id', file=sys.stderr); sys.exit(2)", "2): no such id"),
+            ("raise SystemExit('a notice\\nthe reason\\n')", "(exit code 1): the reason"),
             ("import os; os.write(2, b'caf\\xe9'); raise SystemExit(2)", "2): caf"),
             ("print('{}'); raise SystemExit('an error')", "(exit code 1): an error"),
             ("print('[]'); raise SystemExit('an error')", "(exit code 1): an error"),
@@ -555,12 +556,25 @@ class TestPreview:
         said = place.declined("bus_scan_check", project_id=PROJECT_ID, log=place.log(scan(SENSOR)))
         assert said.startswith("cannot be judged: OpenBuildCore") and says in said
 
-    def test_a_long_error_is_cut_to_its_end(self, place):
-        script = "import sys; sys.exit('a' * 5000 + ' the reason')"
+    def test_a_crash_is_told_in_one_line(self, place, capsys):
+        script = "def plan():\n    raise LookupError('no such part')\n\nplan()\n"
         place.script.write_text(script, encoding="utf-8")
         with pytest.raises(InputRefused) as caught:
             self.preview(place)
-        assert str(caught.value).endswith(" the reason") and len(str(caught.value)) < 1200
+        assert str(caught.value) == (
+            f"OpenBuildCore gives no preview of {PROJECT_ID} (exit code 1): "
+            "LookupError: no such part"
+        )
+        # Where it crashed is for a person, who can read the server's error output.
+        printed = capsys.readouterr()
+        assert printed.out == "" and "Traceback" in printed.err and "in plan" in printed.err
+
+    def test_a_long_error_is_cut(self, place):
+        script = "import sys; sys.exit('the reason ' + 'a' * 5000)"
+        place.script.write_text(script, encoding="utf-8")
+        with pytest.raises(InputRefused) as caught:
+            self.preview(place)
+        assert "(exit code 1): the reason aa" in str(caught.value) and len(str(caught.value)) < 1200
 
     def test_one_that_does_not_end(self, place, monkeypatch):
         monkeypatch.setattr(mcp_server, "_PREVIEW_SECONDS", 1)
@@ -617,9 +631,12 @@ class TestReadings:
         printed = CliRunner().invoke(
             cli, ["readings-check", str(place.logs / LOG), "--json", "--elf", str(elf), *given]
         )
-        result = json.loads(text)
+        result, expected = json.loads(text), {**json.loads(printed.output), **SAVED}
         assert result["passed"] is passed
-        assert result == {**json.loads(printed.output), **SAVED}
+        # The board's name in the log, which is not what the tools call a board_id.
+        expected["board"] = expected.pop("board_id")
+        assert expected["board"] == "adafruit-qtpy-esp32s3"
+        assert result == expected
 
     def test_readings_of_another_build_do_not_pass(self, place, elf):
         log = self.log(place, elf)
@@ -782,18 +799,18 @@ class TestSettings:
 class TestProcess:
     def test_only_the_protocol_reaches_the_client(self, monkeypatch):
         def loud():
-            print("a stray line")
+            print("a stray line, caf\u00e9 \udc80")
             return {}
 
         request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "loud"}}
-        given, out, errors = io.BytesIO(json.dumps(request).encode()), io.BytesIO(), io.StringIO()
+        given, out, errors = io.BytesIO(json.dumps(request).encode()), io.BytesIO(), io.BytesIO()
         monkeypatch.setattr(mcp_server, "TOOLS", [Tool("loud", "", {}, (), loud)])
         monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=given))
         monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=out))
-        monkeypatch.setattr(sys, "stderr", errors)
+        monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(errors, encoding="cp1252"))
         mcp_server.main()
         assert json.loads(out.getvalue())["result"]["isError"] is False
-        assert errors.getvalue() == "a stray line\n"
+        assert errors.getvalue().decode("utf-8").rstrip() == "a stray line, caf\u00e9 \\udc80"
 
     def test_the_server_itself(self, place):
         place.log(scan(SENSOR, DISPLAY))

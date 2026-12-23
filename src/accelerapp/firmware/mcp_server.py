@@ -52,7 +52,8 @@ WORK_FOLDER = "ACCELERAPP_WORK_FOLDER"
 BUILD_RECORDS = "ACCELERAPP_BUILD_RECORDS"
 
 #: A log of Oh-Ben-Claw's ``serial_monitor``, as the tool's answer names it: when it
-#: was saved, in milliseconds since 1970, and the name of the port.
+#: was saved, in milliseconds since 1970, and the name of the port. Oh-Ben-Claw's
+#: configuration allows no other port names.
 _LOG_FOLDER = "serial-logs"
 _LOG = re.compile(rf"(?:{_LOG_FOLDER}/)?(serial-([0-9]{{1,13}})-[a-z0-9_-]{{1,32}}\.log)")
 
@@ -140,11 +141,15 @@ def _log(name: str) -> _Log:
 
 
 def _why_no_preview(run: "subprocess.CompletedProcess[bytes]") -> str:
-    """The reasons OpenBuildCore declines for, or else the end of its error output."""
+    """The reasons OpenBuildCore declines for, or else the last line of its error output."""
     try:
         return "; ".join(each["reason"] for each in json.loads(run.stdout)["declined"])
     except (ValueError, RecursionError, LookupError, TypeError):
-        return run.stderr.decode("utf-8", "replace").strip()[-1000:]
+        written = run.stderr.decode("utf-8", "replace").strip()
+    # After a crash the last line names the error, and the ones before say where it was.
+    # Those are for a person, so all of them go to this server's own error output.
+    print(written, file=sys.stderr)
+    return (written.splitlines() or ["it does not say why"])[-1][:1000]
 
 
 def _preview(project: _Project) -> Tuple[bytes, Any]:
@@ -222,7 +227,10 @@ def readings_check(
     sketch = _project_sketch(project.document["firmware"])
     build = elf_sha256(Path(plan.output_folder) / f"{sketch.name}.ino.elf")
     _, text = read_capture(printed.path, MAX_READINGS_CAPTURE)
-    return {**check_readings(text, ranges, build).as_dict(), **printed.as_dict()}
+    answer = check_readings(text, ranges, build).as_dict()
+    # This is the board's name in the log. In the other answers board_id is Arduino's id.
+    answer["board"] = answer.pop("board_id")
+    return {**answer, **printed.as_dict()}
 
 
 def bus_scan_flash_command(board_id: str, port: str) -> Dict[str, Any]:
@@ -359,6 +367,11 @@ TOOLS = (
 
 def main() -> None:
     """Answer the client on standard input and output until it closes the input."""
+    # The client can log the error output, so it is UTF-8, as the protocol has it, and each
+    # line goes out when it is written. Windows and Python 3.8 would do otherwise.
+    sys.stderr.reconfigure(  # type: ignore
+        encoding="utf-8", errors="backslashreplace", line_buffering=True
+    )
     # Only the protocol may reach the client, so a stray print() goes to the error output.
     out, sys.stdout = sys.stdout.buffer, sys.stderr
     Server("accelerapp-firmware", __version__, TOOLS).serve(sys.stdin.buffer, out)
