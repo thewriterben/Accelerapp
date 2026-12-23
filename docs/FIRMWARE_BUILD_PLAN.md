@@ -2,7 +2,7 @@
 
 `accelerapp.firmware.build_plan` plans an `arduino-cli` build and never runs one.
 `accelerapp.firmware.build_run` runs such a plan for a sketch this package
-carries: the bus scan test sketch, or the one a project's manifest names (see
+carries: a board's bus scan test sketch, or the one a project's manifest names (see
 "Running a build"). They are the first slices of the studio's firmware build
 tool (OBC Master, `docs/electronics-design-studio/PLAN.md`, section 13 and row
 A7).
@@ -11,18 +11,18 @@ A7).
 comes out. `accelerapp.firmware.board_lookup`, which finds a project's Arduino
 board id, is the same. The `firmware-plan` command reads the files for both.
 
-Two sketches have been compiled, each for the same two boards, with `arduino-cli`
-1.4.1 and the ESP32 core 4.0.0 (see "What has been tried"). No other core, no
-installed library and no upload has been tried. What this document says about
-`arduino-cli` and does not mark as tried comes from the 1.4 manual or the 1.4.1
-source (see "Sources").
+Three sketches have been compiled, with `arduino-cli` 1.4.1 and the ESP32 core 4.0.0
+(see "What has been tried"): two for both board ids of the Adafruit QT Py ESP32-S3,
+and one for the XIAO Robot Board's. No other core, no installed library and no upload
+has been tried. What this document says about `arduino-cli` and does not mark as tried
+comes from the 1.4 manual or the 1.4.1 source (see "Sources").
 
 ## What it gives
 
 | Call | Returns |
 |---|---|
 | `plan_build(firmware, board_id, work_folder, project_id)` | A `BuildPlan`: the text of an `arduino-cli` configuration file and where to write it, the compile call as a list of arguments, the environment to run it in, the folders for the source, for its copy and for the binaries, the package index address if one is known, and the core and each library the build needs, by version |
-| `plan_bus_scan(board_id, work_folder)` | The same, for the bus scan test sketch this package carries (`BUS_SCAN.md`) |
+| `plan_bus_scan(board_id, work_folder)` | The same, for the bus scan test sketch this package carries for that board id (`BUS_SCAN.md`) |
 | `flash_command(board_id, port, binary_path, work_folder, project_id)` | The upload call as a list of arguments, for display. It checks the text and reads no file. Nothing executes it |
 | `board_of(manifest)` | The board the manifest's firmware is for: its line of the bill of materials and that line's part. In `board_lookup` |
 | `look_up_board_id(manifest, record, board_id)` | A `BoardLookup`: the board id to build for, whether the record or the caller chose it, the name and core version the record gives, and notes to read before relying on it (decision 3). In `board_lookup` |
@@ -83,7 +83,7 @@ Every path in a plan is under the work folder.
 | `<work>\projects\<id>\compile.log` | What the last compile printed |
 | `<work>\projects\<id>\building` | An empty folder that is there while a build runs |
 
-`bus-scan` is the id the bus scan sketch's folders use. A project of that id is
+`bus-scan` is the id the bus scan sketches' folders use. A project of that id is
 refused.
 
 ## What is refused
@@ -182,6 +182,11 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
    not checked against the record. `plan_build` itself still takes the id as an
    input and does not know where it came from.
 
+   The XIAO Robot Board's record lists none, because the core has no entry for that
+   board. It names the module the board carries in `controller`, and the module's
+   record has the id. The lookup does not read `controller`, so for that board it is
+   as the paragraph above says.
+
 4. **A package index address only from a fixed table in code.** The table has
    one entry, the address Espressif's documentation gives for `esp32:esp32`. It
    goes in `board_manager.additional_urls`, and no command carries
@@ -206,7 +211,7 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
    from the build. `--input-file` could name the program alone, but an upload
    with the ESP32 core sends three files of that folder. One name is relied on,
    `<sketch>.ino.bin`: a compile that does not leave it is a failure. The builds
-   so far left six files there; that is two sketches and one core, not a rule.
+   so far left six files there; that is three sketches and one core, not a rule.
 
 7. **The port rule is stricter than `^COM\d+$`.** In Python, `re.match` with
    that pattern accepts `COM3` followed by a newline, and `\d` accepts digits
@@ -272,15 +277,21 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
     - a `source`: nothing here fetches one;
     - a secret: nothing here gives a build one;
     - a library: nothing here installs one;
-    - any core but `esp32:esp32` 4.0.0, and any board id but the two in
+    - any core but `esp32:esp32` 4.0.0, and any board id but the three in
       `BUS_SCAN.md`: which files an upload sends was read only for those.
+
+    It does not check that the sketch is for the board id. `env_monitor_modules` is
+    for the QT Py: with the XIAO Robot Board's id the last build is deleted, and then
+    the sketch's own `#error` stops the compile. With `--parts` that id is refused
+    before anything is deleted, because the QT Py's record does not list it.
 
 16. **The program gets a short list of variables, not the caller's.** They are the
     plan's, and `SystemRoot`, `ComSpec` and a `PATH` of three Windows folders.
     Taking out `ARDUINO_*`, as `remove_prefix` asks, would leave variables that
     compilers read, such as `CPATH`, and any password or key the caller has set
-    would be readable by every program the core starts. The two boards compile
-    with this list, and to the same files as with the caller's whole environment.
+    would be readable by every program the core starts. The QT Py's two board ids
+    compile with this list, and to the same files as with the caller's whole
+    environment. The XIAO Robot Board's compiles with it; its files were not compared.
 
 17. **The compile runs in the project folder, and the record says so.** The
     compiler writes the folder it was started in into the program. The same call
@@ -318,8 +329,8 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
 
 ## What has been tried
 
-On 2026-12-21, on this project's Windows PC, for the bus scan sketch and the two
-board ids in `BUS_SCAN.md`. Each project then had its own core folder,
+On 2026-12-21, on this project's Windows PC, for the QT Py's bus scan sketch and its
+two board ids in `BUS_SCAN.md`. Each project then had its own core folder,
 `projects\<id>\data`, and `data` below is that one:
 
 - The core and its tools came to 25 archives, 2,414,008,439 bytes. Each matched
@@ -427,11 +438,24 @@ For one board, the folder that the reason names was then moved away. The changed
 of the package built its own sketch and got the call for it, and this package was
 refused.
 
+Later still, for the XIAO Robot Board's bus scan sketch and its board id. No upload was
+run and no serial port was opened:
+
+- `bus-scan-build` compiled it in 34 seconds and left six files in `out`.
+- An upload sends four files for this id: the bootloader at `0x0`, the partition table
+  at `0x8000`, `boot_app0.bin` at `0xe000` and the program at `0x10000`. The list the
+  core wrote, `build\flash_args`, and `arduino-cli board details` agree on them. The
+  record has `boot_app0.bin` and no `tinyuf2.bin`.
+- `flash-command` printed the call for this id. For the QT Py's `n4r2` id, whose build
+  this one had replaced, it refused and said to build again.
+- `env_monitor_modules` was not built for this id. Its own file, given to the compiler
+  alone with this id's settings, stopped at its `#error`.
+
 ## What a real build still needs
 
-This is for a project's own firmware. The bus scan sketch needs only
+This is for a project's own firmware. A bus scan sketch needs only
 `arduino-cli` (item 2) and, from item 3, the core with its index and tools: it
-has no manifest and no library, its two board ids are in `BUS_SCAN.md`, and its
+has no manifest and no library, its board ids are in `BUS_SCAN.md`, and its
 source is in this repository. `env-monitor-modules` needs the same, its manifest
 (item 1) and one of its board's two ids (item 4). Nothing here installs a core yet:
 see "For the slice that installs".
@@ -493,13 +517,13 @@ see "For the slice that installs".
    differs from the package's sketch is refused and left as it is. That is so after
    a change made there, and after an update of this package that changes the sketch.
    Move the folder away, and the next build puts the package's own there.
-8. Notes the size and SHA-256 of three files outside `out` that an upload uses:
-   the configuration file and, in the core, `boot_app0.bin` and the board's
-   `tinyuf2.bin`. In the record they are `upload_files`, each by its path under the
-   work folder.
+8. Notes the size and SHA-256 of the files outside `out` that an upload uses: the
+   configuration file and, in the core, `boot_app0.bin` and, for the QT Py's board
+   ids, the board's `tinyuf2.bin`. In the record they are `upload_files`, each by its
+   path under the work folder.
 9. **Deletes the last build**: its record, `build`, `out` and `copy`. Then copies
-   `source` to `copy`. Two boards share these folders, so building for one deletes
-   what was built for the other.
+   `source` to `copy`. All board ids share these folders, so building for one deletes
+   what was built for another.
 10. Compiles, with the output in `compile.log`. One that leaves no program in `out`
     is a failure too.
 11. Writes and prints the record. It has no time in it, so two records of the same
@@ -511,7 +535,7 @@ What it does not do, also stated in the record's `notes`:
   core starts `cmd` and PowerShell during a build. A list of arguments protects
   the `arduino-cli` call, not what the core does with the paths in it.
 - It does not check the core's files. It takes the version from `arduino-cli`, and
-  notes what two of the files are (step 8), not what they should be.
+  notes what one or two of the files are (step 8), not what they should be.
 - It does not look for changes on drive C (row A7). That was done by hand: see
   "What has been tried".
 
@@ -539,17 +563,20 @@ error. The command starts no program and writes nothing. It refuses, in this ord
    empty or that it cannot read; one about another board, project, core version or
    output folder; and one with other source files than this package's sketch has now
    (decision 21). The folder may be typed in other upper and lower case than at the
-   build. The two boards share `out`, and their programs have the same name.
+   build. All board ids share `out`, and the programs for the QT Py's two have the same
+   name.
 4. A configuration file that is missing or is not the one the build wrote.
    `arduino-cli` 1.4.1 reads a missing one as an empty one, and then uses its own
    folders, which are on drive C.
-5. A `boot_app0.bin` or a `tinyuf2.bin` in the core that is missing or is not the
-   one the build noted. For these two boards the ESP32 core 4.0.0 sends five files:
-   the program, the bootloader and the partition table from `out`, and these two
-   from its own folder. `tinyuf2.bin` is there because of the partition option that
-   `arduino-cli` takes for each board when none is given: `tinyuf2` for the
-   `nopsram` board, `tinyuf2_noota` for the `n4r2` board. Other boards of the core
-   send other files. Then what a build refuses at the end of step 6 above: anything
+5. A `boot_app0.bin` in the core that is missing or is not the one the build noted,
+   and for the QT Py the same of its `tinyuf2.bin`. For the QT Py's two board ids the
+   ESP32 core 4.0.0 sends five files: the program, the bootloader and the partition
+   table from `out`, and these two from its own folder. `tinyuf2.bin` is there because
+   of the partition option that `arduino-cli` takes for each board id when none is
+   given: `tinyuf2` for the `nopsram` one, `tinyuf2_noota` for the `n4r2` one. For
+   `XIAO_ESP32S3_Plus` that option is `fatflash`, and the core sends four files: the
+   same without a `tinyuf2.bin`. Other boards of the core send other files. Then what
+   a build refuses at the end of step 6 above: anything
    in `user` or beside the folder of the core's version, and a `platform.txt` in
    `packages`.
 6. A file in `out` that is missing or has changed since the build, and anything
@@ -589,8 +616,8 @@ build record reference: {"kind": "firmware", "id": "bus_scan_qtpy_esp32s3.ino.bi
 ```
 
 Its keys and their form are those of a reference in Oh-Ben-Claw's build record
-(`docs/BUILD-RECORD.md` there). The name is the same for both boards; the hash is
-not.
+(`docs/BUILD-RECORD.md` there). The name is the sketch's, so it is the same for the
+QT Py's two board ids; the hash is not.
 
 What to know before running the call:
 
@@ -611,7 +638,7 @@ What to know before running the call:
 - **Run it in a folder with no `sketch.yaml`.** `arduino-cli` 1.4.1 looks for a
   sketch in the folder it is run in, and that file can choose the cores.
 - **The program holds another hash.** The core puts the SHA-256 of the `.ino.elf`
-  file in it, at byte 176 in the builds for these two boards. The reference has
+  file in it, at byte 176 in the builds for these three board ids. The reference has
   the SHA-256 of the whole `.ino.bin` file, so do not expect a board that reports
   the hash in its program to report this one.
 
@@ -629,7 +656,10 @@ What to know before running the call:
 
 - `espressif/arduino-esp32` at tag `4.0.0`, read on 2026-12-21:
   `docs/en/installing.rst` (the index address) and, as installed, `platform.txt`,
-  `boards.txt`, `tools/flasher.py` and `cores/esp32/chip-debug-report.cpp`.
+  `boards.txt`, `tools/flasher.py` and `cores/esp32/chip-debug-report.cpp`. For
+  `XIAO_ESP32S3_Plus`, read on 2026-12-22 as installed: its entry in `boards.txt`,
+  `variants/XIAO_ESP32S3_Plus/pins_arduino.h`, `tools/partitions/ffat.csv`, and what
+  `arduino-cli board details` printed.
 - `arduino-cli` 1.4 manual, read on 2026-12-16: the configuration keys and
   their defaults, and the `compile` and `upload` commands, under
   `https://arduino.github.io/arduino-cli/1.4/`.
@@ -648,6 +678,7 @@ What to know before running the call:
   commit, `scripts/validate.py`, read on 2026-12-22. The manifests once more on
   2026-12-22 (`902f83d3`).
 - OpenPartsCore `schema/part.schema.json`, `data/boards/*.json` and ADR-0011 in
-  its `DECISIONS.md`, at its main on 2026-12-21 (`46ad237e`).
+  its `DECISIONS.md`, at its main on 2026-12-21 (`46ad237e`). The XIAO Robot Board's
+  record and its module's, on 2026-12-22 (`e8ba49e6`).
 - OBC Master `docs/electronics-design-studio/PLAN.md`, section 13, row A7,
   OD-10 and OD-17, at `a6fcb03`.

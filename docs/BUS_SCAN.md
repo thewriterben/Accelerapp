@@ -1,31 +1,39 @@
 # Bus scan check
 
-Before a project's own firmware goes on a board, a small test sketch scans the
-board's plug-in socket and `accelerapp.firmware.bus_scan` checks that the parts
+Before a project's own firmware goes on a board, a small test sketch scans one of
+the board's I2C buses and `accelerapp.firmware.bus_scan` checks that the parts
 the manifest names are the parts that answer. It belongs to the studio's firmware
 build tool (OBC Master, `docs/electronics-design-studio/PLAN.md`, row A7).
 
-**The sketch compiles, and no board has run it.** What is said here about how the
-ESP32 Arduino core behaves on a board comes from reading its source (see
-"Sources").
+There are two sketches, each for one board. **Both compile, and no board has run
+either.** What is said here about how the ESP32 Arduino core behaves on a board
+comes from reading its source (see "Sources").
 
 ## Using it
 
-The sketch is `src/accelerapp/firmware/test_sketches/bus_scan_qtpy_esp32s3`. It is
-for one board, the Adafruit QT Py ESP32-S3. The first command compiles it, and the
-second only prints how it would be built:
+The sketches are in `src/accelerapp/firmware/test_sketches`. The board id says which
+one is built:
+
+| Board | Sketch | Board id (`ID`) | What it scans |
+|---|---|---|---|
+| Adafruit QT Py ESP32-S3 | `bus_scan_qtpy_esp32s3` | `esp32:esp32:adafruit_qtpy_esp32s3_nopsram` or `esp32:esp32:adafruit_qtpy_esp32s3_n4r2` | The bus on its plug-in socket |
+| Seeed Studio XIAO Robot Board | `bus_scan_xiao_robot_board` | `esp32:esp32:XIAO_ESP32S3_Plus` | The bus that its motion sensor and its two Grove I2C ports share |
+
+The Robot Board's id is that of the module on it, a XIAO ESP32-S3 Plus: the core
+4.0.0 has no definition of the board itself.
+
+The first command compiles the sketch, and the second only prints how it would be
+built:
 
 ```
 accelerapp bus-scan-build --board-id ID --work-folder FOLDER --arduino-cli PATH
 accelerapp bus-scan-plan --board-id ID --work-folder FOLDER
 ```
 
-`ID` is `esp32:esp32:adafruit_qtpy_esp32s3_nopsram` or
-`esp32:esp32:adafruit_qtpy_esp32s3_n4r2`. `PATH` is the full path of
-`arduino-cli.exe`. The ESP32 core 4.0.0 must already be installed in
-`core\esp32-esp32-4.0.0` in the work folder; the command installs nothing and
-flashes nothing. A build for one board deletes the last build for the other.
-`FIRMWARE_BUILD_PLAN.md`, "Running a build", has the rest.
+`PATH` is the full path of `arduino-cli.exe`. The ESP32 core 4.0.0 must already be
+installed in `core\esp32-esp32-4.0.0` in the work folder; the command installs
+nothing and flashes nothing. A build for one board id deletes the last build for any
+other. `FIRMWARE_BUILD_PLAN.md`, "Running a build", has the rest.
 
 Compiled on 2026-12-22 with that command, `arduino-cli` 1.4.1 and the core
 4.0.0:
@@ -34,15 +42,19 @@ Compiled on 2026-12-22 with that command, `arduino-cli` 1.4.1 and the core
 |---|---|---|---|
 | `nopsram` | 389,417 bytes | 18% | 56,592 bytes (17%) |
 | `n4r2` | 392,403 bytes | 13% | 56,668 bytes (17%) |
+| `XIAO_ESP32S3_Plus` | 295,697 bytes | 14% | 23,424 bytes (7%) |
 
-The program has the full paths of some of the core's files in it, so its size can
-differ between work folders: builds in another one, on 2026-12-21, were 16 bytes
-larger. An earlier build with `--warnings all` gave no warning about the sketch's
-own file.
+A program has the full path of one or more of the core's files in it, so its size can
+differ between work folders: builds of the QT Py's sketch in another one, on
+2026-12-21, were 16 bytes larger. An earlier build of that sketch with
+`--warnings all` gave no warning about the sketch's own file. The Robot Board's own
+file gave none either, compiled by itself with the flags the core uses for that
+option.
 
-It scans, waits three seconds and scans again. A scan is longer when addresses
-time out: the core waits up to 50 ms for each, 5.6 seconds for all 112. Save at
-least twenty seconds of the serial output to a file, without timestamps, then:
+Each sketch scans, waits three seconds and scans again. A scan is longer when
+addresses time out: the core waits up to 50 ms for each, 5.6 seconds for all 112.
+Save at least twenty seconds of the serial output to a file, without timestamps,
+then:
 
 ```
 accelerapp bus-scan-check CAPTURE --manifest MANIFEST --preview PREVIEW [--json] [--save FILE]
@@ -51,7 +63,7 @@ accelerapp bus-scan-check CAPTURE --manifest MANIFEST --preview PREVIEW [--json]
 | Input | What it is |
 |---|---|
 | `CAPTURE` | The saved serial output |
-| `--manifest` | The project's manifest in OpenBuildCore, `data/projects/<id>.json`. It says which nets the socket's pins are on and which parts are optional |
+| `--manifest` | The project's manifest in OpenBuildCore, `data/projects/<id>.json`. It says which nets the two scanned pins are on and which parts are optional |
 | `--preview` | What `python scripts/plan_build.py <id> --as-of YYYY-MM-DD --max-age-days N --json` printed in OpenBuildCore for the same project. Its `i2c` block has each part's addresses, from OpenPartsCore's records |
 
 | Exit code | Meaning |
@@ -116,6 +128,7 @@ under `judged.capture` is the one that tool gave, unless the log was changed.
   kept by `serial_monitor` has.
 
 ## What the sketch prints
+The QT Py's sketch:
 
 ```
 OBC-BUS-SCAN v1 begin board=adafruit-qtpy-esp32s3 sda=SDA1 scl=SCL1 scan=1
@@ -124,13 +137,21 @@ found 0x77
 OBC-BUS-SCAN v1 end scan=1 found=2 errors=0
 ```
 
+The Robot Board's sketch prints the same with
+`board=xiao-robot-board sda=D4 scl=D5` in the first line. That board's motion sensor
+is at `0x6A` (`boards/xiao-robot-board` in OpenPartsCore), so a scan of the bare board
+should have `found 0x6A`.
+
 An address where the bus gave an error is `error 0x10 code=5`, with the code the
 core returned. If the bus does not start, the one line between begin and end is
 `bus start-failed`.
 
 It asks each address from `0x08` to `0x77` whether something is there and sends
 no data. `board` is the name of the board's record in OpenPartsCore: its id without
-`boards/`.
+`boards/`. The sketch states it, and nothing reads it from the board. The compiler
+can check only the module, so the Robot Board's sketch also compiles for a XIAO
+ESP32-S3 Plus that is not on a Robot Board, and prints the Robot Board's name there
+too.
 
 ## Outcomes
 
@@ -151,9 +172,9 @@ It cannot be judged when:
 - the scan's board is not in the manifest, or is there twice;
 - the preview is of another project, or has another part under the same `ref`
   (as after `--swap`);
-- the manifest does not wire both of the socket's pins;
-- the preview does not show a part's clock pin on the socket's clock net;
-- the preview records no I2C buses, or not exactly one on the socket's data net;
+- the manifest does not wire both of the scanned pins;
+- the preview does not show a part's clock pin on the scanned clock net;
+- the preview records no I2C buses, or not exactly one on the scanned data net;
 - a part on the bus has no recorded address, one outside the scanned range, a
   default that is not among its addresses, or no pin list;
 - the preview could not read the pins of something on the bus other than the board;
@@ -162,6 +183,25 @@ It cannot be judged when:
 - the capture is over 1,000,000 characters;
 - a value the check needs from the manifest or preview is missing or is not in
   the form OpenBuildCore's schema gives it.
+
+### A part on the board itself
+
+**The check cannot expect a part that is soldered to the board.** What must answer
+comes from the parts and wires in the manifest. The Robot Board's motion sensor is
+neither: it comes with the board, and the board's record gives its pins and address
+only as a sentence (`imu_as_printed`), which nothing here or in OpenBuildCore reads.
+
+Tried on 2026-12-22, with captures and manifests written by hand:
+
+| In the manifest | In the capture | Result |
+|---|---|---|
+| The board, with nothing wired to `D4` and `D5` | The motion sensor answers | Cannot be judged: the scanned pins are not wired |
+| The board and a sensor module wired to `D4` and `D5` | Both answer | Pass, with a note that something the project does not name answered on `0x6A` |
+| The same | Only the module answers | **Pass, with no note** |
+
+Until there is a rule for such a part, read the capture itself. Each whole scan of a
+Robot Board should have `found 0x6A`, and its end line should have `errors=0`. For the
+bare board `--save` keeps nothing, so keep the capture.
 
 ## Reading what the device printed
 
@@ -181,14 +221,17 @@ untrusted.
 
 ## Decisions
 
-Each is cheap to change until a board has run the sketch.
+Each is cheap to change until a board has run a sketch.
 
-1. **`Wire1`, not `Wire`.** In the core's files for this board `Wire1`'s default
-   pins are `SDA1` (41) and `SCL1` (40), and the manifest wires the modules to
-   `SDA1` and `SCL1`. `Wire` is another pair, pins 7 and 6.
+1. **`Wire1` on the QT Py, `Wire` on the Robot Board.** In the core's files for the
+   QT Py `Wire1`'s default pins are `SDA1` (41) and `SCL1` (40), and the manifest
+   wires the modules to `SDA1` and `SCL1`. `Wire` is another pair, pins 7 and 6. For
+   the Robot Board's module the core names one pair, pins 5 and 6. Those are also `D4`
+   and `D5`, and the sketch uses these names because the board's record does.
 2. **The scan repeats.** `Serial` is the board's own USB port, and the core drops
-   what is printed while nothing is connected to it. The sketch refuses to
-   compile with "USB CDC On Boot" off, because `Serial` is then a pair of pins.
+   what is printed while nothing is connected to it. On the Robot Board it keeps the
+   newest 256 bytes. A sketch refuses to compile with "USB CDC On Boot" off, because
+   `Serial` is then a pair of pins.
 3. **The last whole scan decides**, so a module plugged in during the capture
    counts. A note says when earlier scans differed.
 4. **The addresses come from OpenBuildCore's preview**, not from the part records,
@@ -196,29 +239,43 @@ Each is cheap to change until a board has run the sketch.
 5. **The pull-ups are not checked.** The core turns on the chip's internal
    pull-ups, so a bus with no pull-up resistors of its own may still answer. A
    pass is not evidence that the resistors are there.
+6. **The Robot Board's sketch uses no pin but `D4` and `D5`.** The module's other
+   numbered pins go to motor drivers, servo ports and more (OBC Master,
+   `docs/xiao-robot/HARDWARE.md`, section 3). A test fails when the sketch names
+   another pin or calls a function it does not call now.
 
 ## What a first run still needs
 
 1. A way to put the built program on the board. Nothing here flashes one;
    `accelerapp flash-command` checks the last build and prints the upload call.
-2. Which board definition to use. The core has two for this board,
+2. For the QT Py, which board definition to use. The core has two for it,
    `adafruit_qtpy_esp32s3_nopsram` and `adafruit_qtpy_esp32s3_n4r2`, and the
    board's OpenPartsCore record does not say which one matches. The sketch
    compiles for either.
-3. The board and its modules. The first run should also be made with the sensor
-   unplugged, to see the check fail.
+3. For the QT Py, the board and its modules. The first run should also be made with
+   the sensor unplugged, to see the check fail.
+4. For the Robot Board, the bench steps before it. OBC Master,
+   `docs/xiao-robot/BUILD-PLAN.md`, Stage 1, has them and the state the board must be
+   in; the scan is step 11. An upload replaces the firmware the board was shipped
+   with. Step 10, which is optional, keeps a copy of that first.
 
 ## Sources
 
-Read on 2026-12-21.
+Read on 2026-12-21, and for the Robot Board on 2026-12-22.
 
 - `espressif/arduino-esp32` at tag `4.0.0`: `variants/adafruit_qtpy_esp32s3_nopsram`
   and `variants/adafruit_qtpy_esp32s3_n4r2` (`pins_arduino.h`),
   `libraries/Wire/src/Wire.cpp` and `Wire.h`, `cores/esp32/HardwareSerial.h`,
   `cores/esp32/USBCDC.cpp`, `cores/esp32/esp32-hal-i2c.c` and
   `esp32-hal-i2c-ng.c`, `boards.txt`, `platform.txt`.
+- The same core as installed, for the Robot Board's module:
+  `variants/XIAO_ESP32S3_Plus/pins_arduino.h`, its entry in `boards.txt`,
+  `cores/esp32/HWCDC.cpp` and `HardwareSerial.h`, and `Wire.cpp` and `Wire.h` again.
 - The core has two I2C drivers and compiles the second with ESP-IDF 5.4 or later,
   the first below that. Core 4.0.0 is built on ESP-IDF 6.1.1 (`esp_idf_version.h`
   in its `esp32s3-libs`), so it uses the second. Both turn on the internal
   pull-ups.
-- OpenBuildCore at `ddf32fb3` and OpenPartsCore at `24e42ace`.
+- OpenBuildCore at `ddf32fb3` and OpenPartsCore at `24e42ace`. For the Robot Board,
+  OpenBuildCore at `81cbde47`, OpenPartsCore at `e8ba49e6`
+  (`data/boards/xiao-robot-board.json` and `xiao-esp32s3-plus.json`) and OBC Master at
+  `396816ca` (`docs/xiao-robot`).
