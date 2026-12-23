@@ -59,6 +59,7 @@ prints a line about every ten seconds, so a minute gives about six. Then:
 ```
 accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
                           [--humidity LOW HIGH] [--pressure LOW HIGH] [--json]
+                          [--save FILE]
 ```
 
 | Input | What it is |
@@ -69,15 +70,41 @@ accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
 | `--humidity LOW HIGH` | The same for relative humidity, in % |
 | `--pressure LOW HIGH` | The same for air pressure, in hPa |
 | `--json` | Print the result as JSON |
+| `--save FILE` | Keep the result, passed or failed, in this new `.json` file ("Keeping the result" below). Needs `--elf` |
 
 | Exit code | Meaning |
 |---|---|
 | 0 | The check passed |
 | 1 | It failed |
-| 2 | It cannot be judged, for a reason listed under "Outcomes". Also when the command was given wrongly or interrupted. The message says which |
+| 2 | It cannot be judged, for a reason listed under "Outcomes". Also when the result, passed or failed, cannot be saved, and when the command was given wrongly or interrupted. The message says which |
 
 A range you leave out is not guessed: the answer says which readings had none. An
-assistant can ask for this check too (`FIRMWARE_MCP_SERVER.md`).
+assistant can ask for this check too, and its tool keeps each result by itself
+(`FIRMWARE_MCP_SERVER.md`).
+
+### Keeping the result
+
+`--save FILE` keeps the result, passed or failed, in a new JSON file:
+
+| Key | What it holds |
+|---|---|
+| `format` | `accelerapp-readings-result/1` |
+| `accelerapp_version` | The package's version. It is not raised for each change, so it does not say which commit judged the readings |
+| `judged` | For the capture, the ELF file (`elf`) and the program (`program`): the file's name, its size in bytes and the SHA-256 of its bytes |
+| `result` | What `--json` prints without `--save` |
+
+The command then prints a reference to the file for Oh-Ben-Claw's build record.
+`BUS_SCAN.md` says under "Keeping the result" what a reference is, which file names
+`--save` takes and which ids the record refuses. The same holds here.
+
+`--save` needs `--elf`, because a kept result names the build it was judged with. It
+names two files of that build. The sketch prints the SHA-256 of the ELF file, and the
+reference that `flash-command` prints for a build record has the SHA-256 of the
+program, the `.bin` file that is flashed. The command looks for the program beside the
+ELF file, under the same name with `.bin` for `.elf`. The build writes the ELF file's
+SHA-256 into the program, 176 bytes from its start with the ESP32 core 4.0.0, and the
+command compares the two. If the program is not there, or has another hash in that
+place, the command ends with 2 and judges nothing.
 
 ## What the sketch prints
 

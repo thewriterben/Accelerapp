@@ -5,7 +5,6 @@ A stand-in takes the place of OpenBuildCore's script, and another the place of
 ``arduino-cli``. The last class starts the real server as a process of its own.
 """
 
-import hashlib
 import io
 import json
 import os
@@ -50,7 +49,9 @@ from .test_firmware_build_run import (
     plan_moved,
 )
 from .test_firmware_bus_scan import DISPLAY, MANIFEST, PREVIEW, SENSOR, scan
+from .test_firmware_bus_scan_result import RECORD_ID, RECORD_SHA256, sha256
 from .test_firmware_readings import capture, line
+from .test_firmware_readings_result import make_build
 
 #: The real one, which the ``bench`` fixture puts a stand-in for.
 RUN = subprocess.run
@@ -58,6 +59,11 @@ RUN = subprocess.run
 WORK = "A:\\w"
 LOG = "serial-1766450000000-qtpy.log"
 SAVED = {"log": f"serial-logs/{LOG}", "log_saved": "2025-12-23T00:33:20+00:00"}
+#: The day in that, which the preview is made for.
+DAY = date(2025, 12, 23)
+
+#: The two tools that keep their result in a file.
+CHECKS = ("bus_scan_check", "readings_check")
 
 #: Stands in for OpenBuildCore's script. It prints the preview beside it, and in that
 #: how it was called, which the check of a scan does not read.
@@ -276,7 +282,9 @@ class Place:
         self.preview = self.script.with_name("preview.json")
         self.parts = base / "OpenPartsCore"
         self.board = self.parts / "data" / "boards" / "adafruit-qtpy-esp32s3.json"
-        self.logs = base / "records" / "serial-logs"
+        self.records = base / "records"
+        self.logs = self.records / "serial-logs"
+        self.kept = self.records / "check-results"
         self.spec = base / "REFUSAL-CATEGORIES.md"
         boards = [entry(board, f"board {n}") for n, board in enumerate(BUS_SCAN_BOARD_IDS)]
         listed = record(boards, "4.0.0", id="boards/adafruit-qtpy-esp32s3")
@@ -309,14 +317,20 @@ class Place:
     def call(self, tool, **arguments):
         """What :meth:`ask` gives, for a call that has to leave every file as it is.
 
-        Nor may it start a program other than the preview's.
+        A check that answers may add one file, the one its answer refers to. No call may
+        start a program other than the preview's.
         """
         self.started.clear()
         before = everything(self.base.parent)
-        answer = self.ask(tool, **arguments)
-        assert everything(self.base.parent) == before
+        error, text = self.ask(tool, **arguments)
+        after = everything(self.base.parent)
+        if tool in CHECKS and not error:
+            kept = self.records / json.loads(text)["build_record_reference"]["id"]
+            for new in (self.kept, kept):
+                before.setdefault(new, after[new])
+        assert after == before
         assert [program.command[5] for program in self.started] in ([], [str(self.script)])
-        return answer
+        return error, text
 
     def answered(self, tool, **arguments):
         error, text = self.call(tool, **arguments)
@@ -359,7 +373,15 @@ def command(*arguments):
     return result.output
 
 
-def test_two_tools_say_they_delete_and_none_takes_a_path():
+def kept_by(place, answer):
+    """The file a check's answer refers to. The reference is taken out of the answer."""
+    reference = answer.pop("build_record_reference")
+    kept = (place.records / reference["id"]).read_bytes()
+    assert reference == {"kind": "test_result", "id": reference["id"], "sha256": sha256(kept)}
+    return kept
+
+
+def test_what_each_tool_says_it_changes_and_that_none_takes_a_path():
     tools = {tool.name: tool.as_dict() for tool in TOOLS}
     assert len(tools) == len(TOOLS)
     assert {name: sorted(tool["inputSchema"]["properties"]) for name, tool in tools.items()} == {
@@ -377,9 +399,11 @@ def test_two_tools_say_they_delete_and_none_takes_a_path():
         schema = tool["inputSchema"]
         left_out = set(schema["properties"]) - set(schema["required"])
         assert left_out == (set() if "bus_scan" in name else optional & set(schema["properties"]))
-        deletes = {"readOnlyHint": False, "destructiveHint": True, "openWorldHint": False}
-        reads = {"readOnlyHint": True, "openWorldHint": False}
-        assert tool["annotations"] == (deletes if name in BUILDS else reads), name
+        hints = {"readOnlyHint": True, "openWorldHint": False}
+        if name in BUILDS or name in CHECKS:
+            hints.update({"readOnlyHint": False, "destructiveHint": name in BUILDS})
+        assert tool["annotations"] == hints, name
+        assert ("is kept in a file" in tool["description"]) == (name in CHECKS), name
         assert tool["description"] and all(
             argument["description"] for argument in schema["properties"].values()
         )
@@ -460,19 +484,23 @@ class TestBusScan:
         return place.call("bus_scan_check", project_id=PROJECT_ID, log=place.log(text))
 
     @pytest.mark.parametrize("found, passed", [((SENSOR, DISPLAY), True), ((DISPLAY,), False)])
-    def test_the_result_is_the_one_the_command_prints(self, place, found, passed):
+    def test_the_command_prints_and_keeps_the_same(self, place, found, passed):
         error, text = self.check(place, scan(*found))
         result = json.loads(text)
         assert (error, result["passed"], result["problems"] == []) == (False, passed, passed)
+        # What the server had OpenBuildCore's script print, for the day of the log.
+        preview, saved = place.base / "preview.json", place.base / "kept.json"
+        preview.write_bytes(mcp_server._preview(mcp_server._project(PROJECT_ID), DAY)[0])
         printed = CliRunner().invoke(
             cli,
             [
-                *("bus-scan-check", str(place.logs / LOG), "--json"),
-                *("--manifest", str(place.manifest)),
-                *("--preview", str(place.preview)),
+                *("bus-scan-check", str(place.logs / LOG), "--json", "--save", str(saved)),
+                *("--manifest", str(place.manifest), "--preview", str(preview)),
             ],
         )
-        assert result == {**json.loads(printed.output), **SAVED}
+        kept, expected = kept_by(place, result), json.loads(printed.output)
+        assert kept == saved.read_bytes() and sha256(kept) == expected.pop("reference")["sha256"]
+        assert result == {**expected, **SAVED}
 
     def test_the_log_by_its_name_alone(self, place):
         place.log(scan(SENSOR, DISPLAY))
@@ -532,19 +560,16 @@ class TestBusScan:
 
 class TestPreview:
     def preview(self, place):
-        return mcp_server._preview(mcp_server._project(PROJECT_ID))
+        return mcp_server._preview(mcp_server._project(PROJECT_ID), DAY)
 
     def test_how_it_is_called(self, place, monkeypatch):
         monkeypatch.setenv("SOME_KEY", "secret")
         monkeypatch.setenv("OBC_STORE", "somewhere")
-        days = [date.today().isoformat()]
         data, preview = self.preview(place)
-        days.append(date.today().isoformat())
         assert json.loads(data) == preview
         called = preview["called"]
-        assert called["arguments"].pop(3) in days
         assert called["arguments"] == [
-            *(PROJECT_ID, "--json", "--as-of", "--max-age-days", "30"),
+            *(PROJECT_ID, "--json", "--as-of", "2025-12-23", "--max-age-days", "30"),
             *("--parts", str(place.parts), "--spec", str(place.spec)),
         ]
         assert not {"SOME_KEY", "OBC_STORE", "PATH", OPENBUILDCORE} & set(called["environment"])
@@ -605,23 +630,32 @@ class TestPreview:
             self.preview(place)
 
 
+@pytest.fixture
+def elf(place, monkeypatch):
+    """The ELF file of the project's build, in a work folder that exists here.
+
+    The program made from it is beside it.
+    """
+
+    def plan(*given):
+        return plan_moved(plan_build(*given), str(place.base / "w"))
+
+    monkeypatch.setattr(mcp_server, "plan_build", plan)
+    out = place.base / "w" / "projects" / PROJECT_ID / "out"
+    out.mkdir(parents=True)
+    make_build(out / f"{PROJECT_SKETCH}.ino.elf")
+    return out / f"{PROJECT_SKETCH}.ino.elf"
+
+
+def readings_of(elf):
+    """What a log holds after two readings of the build with this ELF file."""
+    build = sha256(elf.read_bytes())
+    return capture(line(1, elf=build), line(2, elf=build))
+
+
 class TestReadings:
-    @pytest.fixture
-    def elf(self, place, monkeypatch):
-        """The ELF file of the project's build, in a work folder that exists here."""
-
-        def plan(*given):
-            return plan_moved(plan_build(*given), str(place.base / "w"))
-
-        monkeypatch.setattr(mcp_server, "plan_build", plan)
-        out = place.base / "w" / "projects" / PROJECT_ID / "out"
-        out.mkdir(parents=True)
-        (out / f"{PROJECT_SKETCH}.ino.elf").write_bytes(b"\x7fELF and the rest")
-        return out / f"{PROJECT_SKETCH}.ino.elf"
-
     def log(self, place, elf):
-        build = hashlib.sha256(elf.read_bytes()).hexdigest()
-        return place.log(capture(line(1, elf=build), line(2, elf=build)))
+        return place.log(readings_of(elf))
 
     def ask(self, place, log, **ranges):
         given = {"project_id": PROJECT_ID, "board_id": BOARD, "log": log, **ranges}
@@ -635,7 +669,7 @@ class TestReadings:
             ({"pressure": [300, 400]}, False),
         ],
     )
-    def test_the_result_is_the_one_the_command_prints(self, place, elf, ranges, passed):
+    def test_the_command_prints_and_keeps_the_same(self, place, elf, ranges, passed):
         error, text = self.ask(place, self.log(place, elf), **ranges)
         assert not error, text
         given = [
@@ -644,10 +678,12 @@ class TestReadings:
             if limits
             for word in (f"--{name}", *limits)
         ]
-        printed = CliRunner().invoke(
-            cli, ["readings-check", str(place.logs / LOG), "--json", "--elf", str(elf), *given]
-        )
+        saved = place.base / "kept.json"
+        given += ["--elf", str(elf), "--save", str(saved), "--json"]
+        printed = CliRunner().invoke(cli, ["readings-check", str(place.logs / LOG), *given])
         result, expected = json.loads(text), {**json.loads(printed.output), **SAVED}
+        kept = kept_by(place, result)
+        assert kept == saved.read_bytes() and sha256(kept) == expected.pop("reference")["sha256"]
         assert result["passed"] is passed
         # The board's name in the log, which is not what the tools call a board_id.
         expected["board"] = expected.pop("board_id")
@@ -656,15 +692,23 @@ class TestReadings:
 
     def test_readings_of_another_build_do_not_pass(self, place, elf):
         log = self.log(place, elf)
-        elf.write_bytes(b"\x7fELF of a later build")
+        make_build(elf, b" of a later build")
         error, text = self.ask(place, log)
         assert not error and json.loads(text)["passed"] is False
 
-    def test_no_build_is_neither_passed_nor_failed(self, place, elf):
-        log = self.log(place, elf)
-        elf.unlink()
+    @pytest.mark.parametrize("missing", [".elf", ".bin"])
+    def test_no_build_is_neither_passed_nor_failed(self, place, elf, missing):
+        log, path = self.log(place, elf), elf.with_suffix(missing)
+        path.unlink()
         error, text = self.ask(place, log)
-        assert error and text.startswith("cannot be judged: ") and "cannot be read" in text
+        assert error and text == f"cannot be judged: {path} cannot be read"
+
+    def test_a_program_that_was_not_made_from_the_elf_file(self, place, elf):
+        log = self.log(place, elf)
+        elf.with_suffix(".bin").write_bytes(bytes(0xB0 + 64))
+        error, text = self.ask(place, log)
+        assert error and text.startswith("cannot be judged: ")
+        assert f"does not hold the SHA-256 of {elf.name}" in text
 
     def test_a_log_that_is_too_long(self, place, elf):
         error, text = self.ask(place, place.log("\n" * 4_000_001))
@@ -672,8 +716,7 @@ class TestReadings:
         assert text == "cannot be judged: capture: is longer than 4000000 characters"
 
     def test_a_long_log_is_read_to_its_end(self, place, elf):
-        build = hashlib.sha256(elf.read_bytes()).hexdigest()
-        printed = "\n" * 2_000_000 + capture(line(1, elf=build), line(2, elf=build))
+        printed = "\n" * 2_000_000 + readings_of(elf)
         error, text = self.ask(place, place.log(printed, encoding="utf-16"))
         assert not error and json.loads(text)["passed"] is True
 
@@ -692,6 +735,86 @@ class TestReadings:
         said = place.declined("readings_check", board_id="esp32:esp32:XIAO_ESP32S3_Plus", **asked)
         assert said.startswith("cannot be judged: board_id: env_monitor_modules is for ")
         assert said.endswith(", not for esp32:esp32:XIAO_ESP32S3_Plus")
+
+
+class TestKeptResults:
+    """The file a check keeps its result in. :meth:`Place.call` finds any other."""
+
+    @pytest.fixture(params=CHECKS)
+    def check(self, request, place, elf):
+        """One of the two checks and what it is asked, for a log that it can judge."""
+        if request.param == "readings_check":
+            text, given = readings_of(elf), {"project_id": PROJECT_ID, "board_id": BOARD}
+        else:
+            text, given = scan(SENSOR, DISPLAY), {"project_id": PROJECT_ID}
+        return request.param, {**given, "log": place.log(text)}
+
+    def reference(self, place, check, **changes):
+        tool, given = check
+        return place.answered(tool, **{**given, **changes})["build_record_reference"]
+
+    def test_its_name_and_the_reference_to_it(self, place, check):
+        reference = self.reference(place, check)
+        (path,) = place.kept.iterdir()
+        found = sha256(path.read_bytes())
+        name = check[0].replace("_check", "").replace("_", "-")
+        assert path.name == f"{name}-1766450000000-{found[:12]}.json"
+        assert reference == {
+            "kind": "test_result",
+            "id": f"check-results/{path.name}",
+            "sha256": found,
+        }
+        assert RECORD_ID.fullmatch(reference["id"]) and RECORD_SHA256.fullmatch(found)
+
+    def test_the_same_log_again_adds_nothing(self, place, check):
+        first = self.reference(place, check)
+        before = everything(place.records)
+        # Without the folder in front it is the same log.
+        assert self.reference(place, check, log=LOG) == first
+        assert everything(place.records) == before
+
+    def test_another_result_is_another_file(self, place, check):
+        first, changes = self.reference(place, check), {}
+        if check[0] == "readings_check":
+            changes = {"temperature": [20, 22.5]}
+        else:
+            place.manifest.write_bytes(place.manifest.read_bytes() + b"\n")
+        second = self.reference(place, check, **changes)
+        assert first["id"] != second["id"]
+        kept = {f"check-results/{path.name}" for path in place.kept.iterdir()}
+        assert kept == {first["id"], second["id"]}
+
+    def test_a_file_that_holds_something_else_is_refused_and_stays(self, place, check):
+        self.reference(place, check)
+        (path,) = place.kept.iterdir()
+        # Changed by hand since.
+        path.write_bytes(path.read_bytes()[:-9])
+        assert place.declined(check[0], **check[1]) == (
+            f"cannot be judged: the result was not kept: {path.name} is already there and "
+            "holds something else; a kept result is never replaced"
+        )
+
+    def test_a_folder_that_cannot_be_made(self, place, check):
+        place.kept.write_bytes(b"a file")
+        assert place.declined(check[0], **check[1]).startswith(
+            f"cannot be judged: the result was not kept: the folder {place.kept} cannot be made: "
+        )
+
+    def test_a_disk_that_is_full(self, place, check, monkeypatch):
+        def full(handle):
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(os, "fsync", full)
+        error, text = place.ask(check[0], **check[1])
+        assert error and text.startswith("cannot be judged: the result was not kept: ")
+        assert text.endswith(".json cannot be written: No space left on device")
+        assert list(place.kept.iterdir()) == []
+
+    def test_a_ports_name_is_not_in_the_reference(self, place, check):
+        # A build record refuses an id with the words "api" and "key" next to each other.
+        text = (place.logs / LOG).read_bytes().decode()
+        log = place.log(text, "serial-1766450000000-api_key.log")
+        assert "key" not in self.reference(place, check, log=log)["id"]
 
 
 class TestUploadCalls:

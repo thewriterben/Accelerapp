@@ -101,8 +101,8 @@ record does not look for the file, so keep the file.
 `accelerapp flash-command` asks for this file before it prints the upload call for
 the project's own sketch. It takes only a result that passed, and only with the
 manifest it was judged with, byte for byte (`FIRMWARE_BUILD_PLAN.md`, "The upload
-call"). An assistant's tool for that call takes the capture itself instead
-(`FIRMWARE_MCP_SERVER.md`).
+call"). An assistant's tool for that call takes the capture itself instead, and its
+tool for this check keeps each result by itself (`FIRMWARE_MCP_SERVER.md`).
 
 When the capture is a log that Oh-Ben-Claw's `serial_monitor` kept, the SHA-256
 under `judged.capture` is the one that tool gave, unless the log was changed.

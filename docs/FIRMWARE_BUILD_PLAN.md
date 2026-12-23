@@ -322,8 +322,8 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
     expected address before the project's firmware is flashed. The kept result has
     the SHA-256 of the manifest it was judged with, and it counts only for that
     manifest, byte for byte. A change since then may be one of the wiring, and the
-    command does not look at what changed. The MCP server keeps no result: its tool
-    judges the log again at the call (`FIRMWARE_MCP_SERVER.md`, decision 3).
+    command does not look at what changed. The MCP server's tool takes no kept result:
+    it judges the log again at the call (`FIRMWARE_MCP_SERVER.md`, decision 3).
 
 21. **After a change to the sketch, the last build gets no upload call** (Benji's
     choice for a project's sketch, 2026-12-22; the bus scan's is checked in the same
