@@ -25,13 +25,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added - Firmware tools for an assistant
 
-- `python -m accelerapp.firmware.mcp_server`: an MCP server with six tools: the plans
-  of a project's build and of the bus scan's, the checks of a bus scan and of
-  readings, and the two upload calls as text. No tool writes a file, uploads anything
-  or opens a port. The server starts one program, OpenBuildCore's `plan_build.py`,
-  for a current preview. A tool takes ids and the name of a log that Oh-Ben-Claw's
-  `serial_monitor` kept, never a path; the folders come from the server's
-  environment. It adds no dependency (`docs/FIRMWARE_MCP_SERVER.md`).
+- `python -m accelerapp.firmware.mcp_server`: an MCP server with eight tools: the
+  plans and the builds of a project and of the bus scan, the checks of a bus scan and
+  of readings, and the two upload calls as text. No tool uploads anything or opens a
+  port. The two that build delete the last build first, and tell the client that they
+  delete, so that it can ask a person before each call. The others write no file. The
+  server starts `arduino-cli` for a build, and OpenBuildCore's `plan_build.py` for a
+  current preview. No tool takes a path: a log goes by the name that Oh-Ben-Claw's
+  `serial_monitor` kept it under, and the folders come from the server's environment.
+  It adds no dependency (`docs/FIRMWARE_MCP_SERVER.md`).
+- `accelerapp firmware-build` and `bus-scan-build`: when the compile fails, the message
+  has its output, without colour codes, or the start and the end of a long one. It had
+  only the path of the file. A `building` folder that cannot be removed afterwards no
+  longer hides how the build ended.
 - `accelerapp.firmware.inputs`: how the firmware commands read their files, moved out
   of the command line for the server. The commands answer as before.
 

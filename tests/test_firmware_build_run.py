@@ -96,6 +96,7 @@ class FakeCli:
         self.platforms = [{"id": "esp32:esp32", "installed_version": "4.0.0"}]
         self.question_code = 0
         self.compile_code = 0
+        self.printed = b"Sketch uses some bytes\n"
         self.outputs = {f"{SKETCH}.ino.bin": b"program", f"{SKETCH}.ino.elf": b"symbols"}
         self.core_files = {path: board.encode() for board, path in TINYUF2.items()}
         self.core_files[BOOT_APP] = b"boot"
@@ -110,7 +111,7 @@ class FakeCli:
         self.calls.append(SimpleNamespace(arguments=arguments, env=env, cwd=cwd))
         if arguments[1] == "compile":
             self.during_compile()
-            stdout.write(b"Sketch uses some bytes\n")
+            stdout.write(self.printed)
             if self.compile_code == 0:
                 folder = Path(arguments[arguments.index("--output-dir") + 1])
                 for name, content in self.outputs.items():
@@ -391,6 +392,69 @@ class TestSecondBuild:
             bench.build()
         assert not bench.record.exists()
         assert not (bench.project / "building").exists()
+
+    @pytest.mark.parametrize(
+        "printed, says",
+        [
+            (b"one\r\ntwo\n", ":\none\ntwo"),
+            (b" \n", ", which is empty"),
+            (b"\x1b[92mUsed \x1b[0m\x1b[1;90mWire\x1b[0m\n", ":\nUsed Wire"),
+            (b"\xc3\xa7, caf\xe9", ":\n\xe7, caf\ufffd"),
+            (b"\x1b[0m" + b"x" * 4000, ":\n" + "x" * 4000),
+            (
+                b"a" * 2000 + b"-" + b"z" * 2000,
+                ":\n" + "a" * 2000 + "\n[characters left out: 1]\n" + "z" * 2000,
+            ),
+        ],
+        ids=["all of it", "nothing", "colours", "not UTF-8", "just short enough", "one long line"],
+    )
+    def test_a_failed_compile_says_what_it_printed(self, bench, printed, says):
+        bench.cli.compile_code, bench.cli.printed = 1, printed
+        with pytest.raises(BuildFailed) as failed:
+            bench.build()
+        log = bench.project / "compile.log"
+        assert str(failed.value) == f"the compile ended with 1. Its output is in {log}{says}"
+        assert log.read_bytes() == printed
+
+    def test_a_long_output_keeps_the_whole_lines_of_both_ends(self, bench):
+        lines = [f"error {number:04}" for number in range(1000)]
+        bench.cli.compile_code, bench.cli.printed = 1, "\n".join(lines).encode()
+        with pytest.raises(BuildFailed) as failed:
+            bench.build()
+        kept = [*lines[:181], "[characters left out: 7019]", *lines[-181:]]
+        assert str(failed.value).splitlines()[1:] == kept
+
+    def test_an_output_that_cannot_be_read_does_not_hide_the_failure(self, bench, monkeypatch):
+        def denied(*_, **__):
+            raise PermissionError("another program has it")
+
+        bench.cli.compile_code = 1
+        monkeypatch.setattr(build_run.Path, "read_text", denied)
+        with pytest.raises(BuildFailed) as failed:
+            bench.build()
+        assert str(failed.value) == (
+            f"the compile ended with 1. Its output is in {bench.project / 'compile.log'}, "
+            "which could not be read: another program has it"
+        )
+
+    @pytest.mark.parametrize("code", [0, 1])
+    def test_a_lock_that_stays_does_not_hide_how_the_build_ended(self, bench, monkeypatch, code):
+        remove = os.rmdir
+
+        def held(path, *more, **named):
+            if os.path.basename(path) == "building":
+                raise PermissionError("another program has it")
+            remove(path, *more, **named)
+
+        bench.cli.compile_code = code
+        monkeypatch.setattr(build_run.os, "rmdir", held)
+        if code:
+            with pytest.raises(BuildFailed, match="^the compile ended with 1"):
+                bench.build()
+        else:
+            assert bench.build().as_dict() == json.loads(bench.record.read_text("utf-8"))
+        with pytest.raises(BuildPlanRefused, match="building exists.*delete that folder"):
+            bench.build()
 
     def test_a_failed_compile_leaves_no_record(self, bench):
         bench.build()
