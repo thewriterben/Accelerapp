@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Firmware tools for an assistant
+
+- `python -m accelerapp.firmware.mcp_server`: an MCP server with six tools: the plans
+  of a project's build and of the bus scan's, the checks of a bus scan and of
+  readings, and the two upload calls as text. No tool writes a file, uploads anything
+  or opens a port. The server starts one program, OpenBuildCore's `plan_build.py`,
+  for a current preview. A tool takes ids and the name of a log that Oh-Ben-Claw's
+  `serial_monitor` kept, never a path; the folders come from the server's
+  environment. It adds no dependency (`docs/FIRMWARE_MCP_SERVER.md`).
+- `accelerapp.firmware.inputs`: how the firmware commands read their files, moved out
+  of the command line for the server. The commands answer as before.
+
 ### Added - Upload call of a project
 
 - `accelerapp flash-command --manifest MANIFEST --bus-scan FILE`: checks the project's

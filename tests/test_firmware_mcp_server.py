@@ -23,7 +23,7 @@ from accelerapp.cli import main as cli
 from accelerapp.firmware import mcp_server
 from accelerapp.firmware.build_plan import BUS_SCAN_BOARD_IDS, display_lines, plan_build
 from accelerapp.firmware.inputs import InputRefused
-from accelerapp.firmware.mcp_protocol import PROTOCOL_VERSIONS, Server, Tool, ToolRefused
+from accelerapp.firmware.mcp_protocol import Server, Tool, ToolRefused
 from accelerapp.firmware.mcp_server import (
     BUILD_RECORDS,
     OPENBUILDCORE,
@@ -65,7 +65,6 @@ preview["called"] = {
     "arguments": sys.argv[1:],
     "environment": sorted(os.environ),
     "isolated": sys.flags.isolated,
-    "input": sys.stdin.read(),
 }
 print("a note", file=sys.stderr)
 print(json.dumps(preview))
@@ -105,7 +104,7 @@ class TestMessages:
     def call(self, server, arguments, name="repeat"):
         return self.ask(server, "tools/call", {"name": name, "arguments": arguments})
 
-    @pytest.mark.parametrize("version", PROTOCOL_VERSIONS)
+    @pytest.mark.parametrize("version", ["2024-11-05", "2025-06-18", "2025-11-25"])
     def test_a_version_it_speaks_is_the_one_used(self, server, version):
         reply = self.ask(server, "initialize", {"protocolVersion": version})
         assert reply == {
@@ -178,6 +177,7 @@ class TestMessages:
             ("tools/call", {"name": ["repeat"]}, -32602),
             ("tools/call", {}, -32602),
             ("tools/call", {"name": "repeat", "arguments": [5]}, -32602),
+            ("tools/call", {"name": "repeat", "arguments": []}, -32602),
         ],
     )
     def test_a_request_it_cannot_answer(self, server, ran, method, params, code):
@@ -194,7 +194,7 @@ class TestMessages:
         "text, ident, code",
         [
             (b"not json", None, -32700),
-            (b"\xff\xfe{}", None, -32700),
+            ('{"jsonrpc": "2.0", "id": 1, "method": "ping"}'.encode("utf-16"), None, -32700),
             pytest.param(b"[" * 200_000, None, -32700, id="nested"),
             (b'[{"jsonrpc": "2.0", "id": 1, "method": "ping"}]', None, -32600),
             (b"5", None, -32600),
@@ -243,6 +243,22 @@ class TestMessages:
         said = [json.loads(reply["result"]["content"][0]["text"]) for reply in replies[1:]]
         assert said == [{"said": ["two\nlines"]}, {"said": ["?"]}]
 
+    def test_a_reply_is_sent_before_the_next_message_is_waited_for(self, server):
+        class Pipe(io.BytesIO):
+            sent = b""
+
+            def flush(self):
+                self.sent = self.getvalue()
+
+        def messages():
+            for number in (1, 2):
+                yield json.dumps({"jsonrpc": "2.0", "id": number, "method": "ping"}).encode()
+                assert out.sent.count(b"\n") == number
+
+        out = Pipe()
+        server.serve(messages(), out)
+        assert out.sent.count(b"\n") == 2
+
 
 class Place:
     """The folders the server looks in, holding what they should."""
@@ -272,9 +288,9 @@ class Place:
         #: The programs the last call started.
         self.started = []
 
-    def log(self, text, name=LOG):
+    def log(self, text, name=LOG, encoding="utf-8"):
         """Save a log, and give its name as ``serial_monitor`` does."""
-        (self.logs / name).write_bytes(text.encode("utf-8"))
+        (self.logs / name).write_bytes(text.encode(encoding))
         return f"serial-logs/{name}"
 
     def call(self, tool, **arguments):
@@ -288,7 +304,7 @@ class Place:
         before = everything(self.base.parent)
         result = Server("test", "0", TOOLS).answer(json.dumps(request).encode())["result"]
         assert everything(self.base.parent) == before
-        assert [command[5] for command in self.started] in ([], [str(self.script)])
+        assert [program.command[5] for program in self.started] in ([], [str(self.script)])
         (content,) = result["content"]
         return result["isError"], content["text"]
 
@@ -309,7 +325,7 @@ def place(tmp_path, monkeypatch):
     popen = subprocess.Popen
 
     def start(command, *rest, **options):
-        place.started.append(command)
+        place.started.append(SimpleNamespace(command=command, stdin=options.get("stdin")))
         return popen(command, *rest, **options)
 
     monkeypatch.setattr(subprocess, "Popen", start)
@@ -352,6 +368,15 @@ def test_every_tool_only_reads_and_none_takes_a_path():
             argument["description"] for argument in schema["properties"].values()
         )
     json.dumps(tools)
+
+
+def test_a_range_is_two_numbers_and_every_other_argument_is_text():
+    two = {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+    for tool in TOOLS:
+        for name, argument in tool.properties.items():
+            told = {key: value for key, value in argument.items() if key != "description"}
+            is_range = name in ("temperature", "humidity", "pressure")
+            assert told == (two if is_range else {"type": "string"}), name
 
 
 class TestPlans:
@@ -450,6 +475,11 @@ class TestBusScan:
         said = place.declined("bus_scan_check", project_id=PROJECT_ID, log=LOG)
         assert said.startswith("cannot be judged: ") and "cannot be read" in said
 
+    def test_a_log_that_is_too_long(self, place):
+        log = place.log("\n" * 1_000_001)
+        said = place.declined("bus_scan_check", project_id=PROJECT_ID, log=log)
+        assert said == "cannot be judged: capture: is longer than 1000000 characters"
+
     @pytest.mark.parametrize(
         "name",
         [
@@ -502,7 +532,9 @@ class TestPreview:
             *("--parts", str(place.parts), "--spec", str(place.spec)),
         ]
         assert not {"SOME_KEY", "OBC_STORE", "PATH", OPENBUILDCORE} & set(called["environment"])
-        assert (called["isolated"], called["input"]) == (1, "")
+        assert called["isolated"] == 1
+        # Without this it would have the server's own input: the client's messages.
+        assert [program.stdin for program in place.started] == [subprocess.DEVNULL]
 
     @pytest.mark.parametrize(
         "script, says",
@@ -510,6 +542,10 @@ class TestPreview:
             (f"print('{DECLINED}'); raise SystemExit(1)", "(exit code 1): no list; no part"),
             ("raise SystemExit(1)", "(exit code 1): "),
             ("import sys; print('no such id', file=sys.stderr); sys.exit(2)", "2): no such id"),
+            ("import os; os.write(2, b'caf\\xe9'); raise SystemExit(2)", "2): caf"),
+            ("print('{}'); raise SystemExit('an error')", "(exit code 1): an error"),
+            ("print('[]'); raise SystemExit('an error')", "(exit code 1): an error"),
+            ("print('[' * 200000); raise SystemExit('an error')", "1): an error"),
             ("print('text')", "preview is not JSON"),
             ("print('[' * 200000)", "preview is not JSON"),
         ],
@@ -596,6 +632,17 @@ class TestReadings:
         elf.unlink()
         error, text = self.ask(place, log)
         assert error and text.startswith("cannot be judged: ") and "cannot be read" in text
+
+    def test_a_log_that_is_too_long(self, place, elf):
+        error, text = self.ask(place, place.log("\n" * 4_000_001))
+        assert error
+        assert text == "cannot be judged: capture: is longer than 4000000 characters"
+
+    def test_a_long_log_is_read_to_its_end(self, place, elf):
+        build = hashlib.sha256(elf.read_bytes()).hexdigest()
+        printed = "\n" * 2_000_000 + capture(line(1, elf=build), line(2, elf=build))
+        error, text = self.ask(place, place.log(printed, encoding="utf-16"))
+        assert not error and json.loads(text)["passed"] is True
 
     @pytest.mark.parametrize("limits", [[5], [5, 1], ["1", "5"], {"low": 1}, 5, [True, 5], "15"])
     def test_a_range_that_is_none(self, place, elf, limits):
