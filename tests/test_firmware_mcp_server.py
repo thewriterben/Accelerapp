@@ -671,6 +671,12 @@ class TestReadings:
         said = place.declined("readings_check", project_id=PROJECT_ID, log=log)
         assert said.startswith("cannot be judged: board_id: ")
 
+    def test_a_board_the_sketch_is_not_for(self, place, elf):
+        asked = {"project_id": PROJECT_ID, "log": self.log(place, elf)}
+        said = place.declined("readings_check", board_id="esp32:esp32:XIAO_ESP32S3_Plus", **asked)
+        assert said.startswith("cannot be judged: board_id: env_monitor_modules is for ")
+        assert said.endswith(", not for esp32:esp32:XIAO_ESP32S3_Plus")
+
 
 class TestUploadCalls:
     @pytest.fixture

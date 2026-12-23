@@ -224,7 +224,7 @@ def readings_check(
 ) -> Dict[str, Any]:
     project, printed = _project(project_id), _log(log)
     plan, _ = _plan(project, board_id)
-    sketch = _project_sketch(project.document["firmware"])
+    sketch = _project_sketch(project.document["firmware"], plan.board_id)
     build = elf_sha256(Path(plan.output_folder) / f"{sketch.name}.ino.elf")
     _, text = read_capture(printed.path, MAX_READINGS_CAPTURE)
     answer = check_readings(text, ranges, build).as_dict()

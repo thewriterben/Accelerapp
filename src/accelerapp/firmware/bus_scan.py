@@ -1,8 +1,8 @@
 """
 Bus scan check: does the I2C bus hold the parts the project's manifest names?
 
-A small test sketch (``test_sketches/bus_scan_qtpy_esp32s3``) scans the board's
-plug-in socket and prints what answered. :func:`check_bus_scan` reads that
+A small test sketch, one for each board in ``test_sketches``, scans the I2C bus
+that parts plug into and prints what answered. :func:`check_bus_scan` reads that
 output and compares it with the addresses the parts catalogue gives.
 ``docs/BUS_SCAN.md`` records the choices made here.
 
@@ -288,9 +288,7 @@ def _check_clock(module: Mapping[str, Any], ref: str, clock_nets: List[str]) -> 
         pin = _mapping("preview", entry, "a clock pin")
         if any(net in clock_nets for net in _listed("preview", pin.get("nets"), "a pin's nets")):
             return
-    raise BusScanRefused(
-        "preview", f"does not show the clock of {ref} on the socket the sketch scans"
-    )
+    raise BusScanRefused("preview", f"does not show the clock of {ref} on the bus the sketch scans")
 
 
 def _is_address(value: Any) -> bool:
@@ -350,7 +348,7 @@ def _expected_parts(
     nets = _scanned_nets(manifest, boards[0], scan.sda)
     clock_nets = _scanned_nets(manifest, boards[0], scan.scl)
     if not nets or not clock_nets:
-        raise BusScanRefused("manifest", "does not wire both pins of the socket the sketch scans")
+        raise BusScanRefused("manifest", "does not wire both pins of the bus the sketch scans")
     i2c = _mapping("preview", preview.get("i2c"), "i2c")
     if i2c.get("status") != "recorded":
         raise BusScanRefused("preview", "records no I2C buses for this project")
@@ -362,7 +360,7 @@ def _expected_parts(
     if len(buses) != 1:
         raise BusScanRefused(
             "preview",
-            f"has {len(buses)} buses on the socket the sketch scans, and the check reads one",
+            f"has {len(buses)} buses on the pins the sketch scans, and the check reads one",
         )
     for unread in _listed("preview", buses[0].get("unread"), "a bus's unread list"):
         ref = _shaped("preview", unread, _REF, "ref")

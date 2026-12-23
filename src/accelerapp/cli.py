@@ -245,7 +245,7 @@ def firmware_plan(manifest, board_id, parts, work_folder):
 @click.option("--work-folder", required=True, help="Folder every path in the plan is under")
 def bus_scan_plan(board_id, work_folder):
     """
-    Print the build plan for the bus scan test sketch, as JSON. Runs nothing.
+    Print the build plan for a board's bus scan test sketch, as JSON. Runs nothing.
     """
     try:
         plan = plan_bus_scan(board_id, work_folder)
@@ -300,11 +300,11 @@ def firmware_build(manifest, board_id, parts, work_folder, arduino_cli):
 @click.option("--arduino-cli", required=True, help="Full path of arduino-cli.exe")
 def bus_scan_build(board_id, work_folder, arduino_cli):
     """
-    Compile the bus scan test sketch, and print a record of the build as JSON.
+    Compile a board's bus scan test sketch, and print a record of the build as JSON.
 
     Runs arduino-cli with its downloads blocked. The core must already be
-    installed in the plan's data folder. Replaces the last build of this sketch
-    in the work folder. Flashes nothing.
+    installed in the plan's data folder. Replaces the last bus scan build in the
+    work folder, whichever board that was for. Flashes nothing.
     """
     with _build_errors():
         record = build_bus_scan(board_id, work_folder, arduino_cli)
