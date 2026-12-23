@@ -1,0 +1,850 @@
+"""
+Tests for the firmware commands as an assistant's tools (docs/FIRMWARE_MCP_SERVER.md).
+
+A stand-in takes the place of OpenBuildCore's script, and another the place of
+``arduino-cli``. The last class starts the real server as a process of its own.
+"""
+
+import hashlib
+import io
+import json
+import os
+import subprocess
+import sys
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from click.testing import CliRunner
+
+from accelerapp import __version__
+from accelerapp.cli import main as cli
+from accelerapp.firmware import mcp_server
+from accelerapp.firmware.build_plan import BUS_SCAN_BOARD_IDS, display_lines, plan_build
+from accelerapp.firmware.inputs import InputRefused
+from accelerapp.firmware.mcp_protocol import Server, Tool, ToolRefused
+from accelerapp.firmware.mcp_server import (
+    BUILD_RECORDS,
+    OPENBUILDCORE,
+    OPENPARTSCORE,
+    REFUSAL_SPEC,
+    TOOLS,
+    WORK_FOLDER,
+)
+
+from .test_firmware_board_lookup import entry, record
+from .test_firmware_build_run import bench  # noqa: F401 (a fixture)
+from .test_firmware_build_run import (
+    BOARD,
+    PROJECT_ID,
+    PROJECT_SKETCH,
+    build_for_upload,
+    everything,
+    firmware,
+    plan_moved,
+)
+from .test_firmware_bus_scan import DISPLAY, MANIFEST, PREVIEW, SENSOR, scan
+from .test_firmware_readings import capture, line
+
+#: The real one, which the ``bench`` fixture puts a stand-in for.
+RUN = subprocess.run
+
+WORK = "A:\\w"
+LOG = "serial-1766450000000-qtpy.log"
+SAVED = {"log": f"serial-logs/{LOG}", "log_saved": "2025-12-23T00:33:20+00:00"}
+
+#: Stands in for OpenBuildCore's script. It prints the preview beside it, and in that
+#: how it was called, which the check of a scan does not read.
+SCRIPT = """
+import json, os, sys
+from pathlib import Path
+
+preview = json.loads(Path(__file__).with_name("preview.json").read_text(encoding="utf-8"))
+preview["called"] = {
+    "arguments": sys.argv[1:],
+    "environment": sorted(os.environ),
+    "isolated": sys.flags.isolated,
+}
+print("a note", file=sys.stderr)
+print(json.dumps(preview))
+"""
+
+
+#: What the script prints when it declines, cut to what is read of it.
+DECLINED = json.dumps({"declined": [{"reason": "no list"}, {"reason": "no part"}]})
+
+
+class TestMessages:
+    """The protocol, with a tool of these tests' own."""
+
+    @pytest.fixture
+    def ran(self):
+        """What the tool was run with."""
+        return []
+
+    @pytest.fixture
+    def server(self, ran):
+        def repeat(count, word="hi"):
+            ran.append((count, word))
+            if count == 0:
+                raise ToolRefused("count is zero")
+            return {"said": [word] * (10 // count)}
+
+        properties = {"count": {"type": "integer"}, "word": {"type": "string"}}
+        return Server("test", "1.2", [Tool("repeat", "Repeats", properties, ("count",), repeat)])
+
+    def ask(self, server, method, params=None, **changes):
+        message = {"jsonrpc": "2.0", "id": 7, "method": method, "params": params, **changes}
+        reply = server.answer(json.dumps(message).encode())
+        if reply is not None:
+            assert (reply.pop("jsonrpc"), reply.pop("id")) == ("2.0", changes.get("id", 7))
+        return reply
+
+    def call(self, server, arguments, name="repeat"):
+        return self.ask(server, "tools/call", {"name": name, "arguments": arguments})
+
+    @pytest.mark.parametrize("version", ["2024-11-05", "2025-06-18", "2025-11-25"])
+    def test_a_version_it_speaks_is_the_one_used(self, server, version):
+        reply = self.ask(server, "initialize", {"protocolVersion": version})
+        assert reply == {
+            "result": {
+                "protocolVersion": version,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "test", "version": "1.2"},
+            }
+        }
+
+    @pytest.mark.parametrize("version", ["2025-03-26", "2026-07-28", "", None, 3, [], {}])
+    def test_for_any_other_version_it_names_its_latest(self, server, version):
+        reply = self.ask(server, "initialize", {"protocolVersion": version})
+        assert reply["result"]["protocolVersion"] == "2025-11-25"
+
+    def test_ping(self, server):
+        assert self.ask(server, "ping") == {"result": {}}
+
+    def test_the_tools_are_listed(self, server):
+        (tool,) = self.ask(server, "tools/list")["result"]["tools"]
+        assert tool == {
+            "name": "repeat",
+            "description": "Repeats",
+            "inputSchema": {
+                "type": "object",
+                "properties": {"count": {"type": "integer"}, "word": {"type": "string"}},
+                "required": ["count"],
+                "additionalProperties": False,
+            },
+            "annotations": {"readOnlyHint": True, "openWorldHint": False},
+        }
+
+    def test_a_tools_result_is_json_text(self, server):
+        result = self.call(server, {"count": 5, "word": "çok"})["result"]
+        assert result == {
+            "content": [{"type": "text", "text": '{"said": ["çok", "çok"]}'}],
+            "isError": False,
+        }
+
+    def test_null_counts_as_left_out(self, server, ran):
+        assert not self.call(server, {"count": 5, "word": None})["result"]["isError"]
+        assert ran == [(5, "hi")]
+
+    @pytest.mark.parametrize(
+        "arguments, says",
+        [
+            ({"count": 0}, "count is zero"),
+            ({}, "repeat needs count"),
+            (None, "repeat needs count"),
+            ({"count": None}, "repeat needs count"),
+            ({"count": 1, "path": "C:/x"}, "repeat has no argument 'path'. It takes: count, word"),
+            ({"count": 1, "path": None}, "repeat has no argument 'path'. It takes: count, word"),
+            ({"count": 1, "word": 5}, "word must be text, got int"),
+            ({"count": 1, "word": ["a"]}, "word must be text, got list"),
+        ],
+    )
+    def test_what_the_client_can_put_right_is_an_answer(self, server, ran, arguments, says):
+        result = self.call(server, arguments)["result"]
+        assert result == {"content": [{"type": "text", "text": says}], "isError": True}
+        assert ran == ([(0, "hi")] if arguments == {"count": 0} else [])
+
+    @pytest.mark.parametrize(
+        "method, params, code",
+        [
+            ("server/discover", None, -32601),
+            ("resources/list", {}, -32601),
+            ("tools/list", [], -32602),
+            ("ping", "text", -32602),
+            ("tools/call", {"name": "other"}, -32602),
+            ("tools/call", {"name": ["repeat"]}, -32602),
+            ("tools/call", {}, -32602),
+            ("tools/call", {"name": "repeat", "arguments": [5]}, -32602),
+            ("tools/call", {"name": "repeat", "arguments": []}, -32602),
+        ],
+    )
+    def test_a_request_it_cannot_answer(self, server, ran, method, params, code):
+        assert self.ask(server, method, params)["error"]["code"] == code
+        assert ran == []
+
+    def test_a_bug_is_not_told_as_a_refusal(self, server, capsys):
+        error = self.call(server, {"count": 1.5, "word": "a"})["error"]
+        assert error["code"] == -32603
+        printed = capsys.readouterr()
+        assert "TypeError" in printed.err and printed.out == ""
+
+    @pytest.mark.parametrize(
+        "text, ident, code",
+        [
+            (b"not json", None, -32700),
+            ('{"jsonrpc": "2.0", "id": 1, "method": "ping"}'.encode("utf-16"), None, -32700),
+            pytest.param(b"[" * 200_000, None, -32700, id="nested"),
+            (b'[{"jsonrpc": "2.0", "id": 1, "method": "ping"}]', None, -32600),
+            (b"5", None, -32600),
+            (b'{"id": 1, "method": "ping"}', 1, -32600),
+            (b'{"jsonrpc": "1.0", "id": "a", "method": "ping"}', "a", -32600),
+            (b'{"jsonrpc": "2.0", "id": 0}', 0, -32600),
+            (b'{"jsonrpc": "2.0", "id": 1, "method": 5}', 1, -32600),
+            (b'{"jsonrpc": "2.0", "method": 5}', None, -32600),
+            (b'{"jsonrpc": "2.0", "id": null, "method": "ping"}', None, -32600),
+            (b'{"jsonrpc": "2.0", "id": true, "method": "ping"}', None, -32600),
+            (b'{"jsonrpc": "2.0", "id": 1.5, "method": "ping"}', None, -32600),
+            (b'{"jsonrpc": "2.0", "id": [1], "method": "ping"}', None, -32600),
+        ],
+    )
+    def test_what_is_not_a_request(self, server, text, ident, code):
+        reply = server.answer(text)
+        assert (reply["id"], reply["error"]["code"]) == (ident, code)
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            {"method": "notifications/initialized"},
+            {"method": "tools/call", "params": {"name": "repeat", "arguments": {"count": 1}}},
+            {"method": "no/such/method"},
+            {"id": 3, "result": {}},
+            {"id": 3, "error": {"code": 1, "message": "no"}},
+        ],
+    )
+    def test_what_gets_no_reply(self, server, ran, message):
+        assert server.answer(json.dumps({"jsonrpc": "2.0", **message}).encode()) is None
+        assert ran == []
+
+    def test_one_line_for_each_reply(self, server):
+        half_a_pair = "\ud83d"
+        calls = [{"count": 10, "word": "two\nlines"}, {"count": 10, "word": half_a_pair}]
+        lines = [b"", b"  ", b"not json"]
+        for number, arguments in enumerate(calls):
+            params = {"name": "repeat", "arguments": arguments}
+            request = {"jsonrpc": "2.0", "id": number, "method": "tools/call", "params": params}
+            lines.append(json.dumps(request).encode())
+        out = io.BytesIO()
+        server.serve(io.BytesIO(b"\n".join(lines)), out)
+        assert out.getvalue().endswith(b"\n")
+        replies = [json.loads(one.decode("utf-8")) for one in out.getvalue().splitlines()]
+        assert [reply["id"] for reply in replies] == [None, 0, 1]
+        said = [json.loads(reply["result"]["content"][0]["text"]) for reply in replies[1:]]
+        assert said == [{"said": ["two\nlines"]}, {"said": ["?"]}]
+
+    def test_a_reply_is_sent_before_the_next_message_is_waited_for(self, server):
+        class Pipe(io.BytesIO):
+            sent = b""
+
+            def flush(self):
+                self.sent = self.getvalue()
+
+        def messages():
+            for number in (1, 2):
+                yield json.dumps({"jsonrpc": "2.0", "id": number, "method": "ping"}).encode()
+                assert out.sent.count(b"\n") == number
+
+        out = Pipe()
+        server.serve(messages(), out)
+        assert out.sent.count(b"\n") == 2
+
+
+class Place:
+    """The folders the server looks in, holding what they should."""
+
+    def __init__(self, base):
+        self.base = base
+        self.checkout = base / "OpenBuildCore"
+        self.manifest = self.checkout / "data" / "projects" / f"{PROJECT_ID}.json"
+        self.script = self.checkout / "scripts" / "plan_build.py"
+        self.preview = self.script.with_name("preview.json")
+        self.parts = base / "OpenPartsCore"
+        self.board = self.parts / "data" / "boards" / "adafruit-qtpy-esp32s3.json"
+        self.logs = base / "records" / "serial-logs"
+        self.spec = base / "REFUSAL-CATEGORIES.md"
+        boards = [entry(board, f"board {n}") for n, board in enumerate(BUS_SCAN_BOARD_IDS)]
+        listed = record(boards, "4.0.0", id="boards/adafruit-qtpy-esp32s3")
+        for path, text in {
+            self.manifest: json.dumps({**MANIFEST, "firmware": firmware()}),
+            self.script: SCRIPT,
+            self.preview: json.dumps(PREVIEW),
+            self.board: json.dumps(listed),
+            self.spec: "",
+        }.items():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        self.logs.mkdir(parents=True)
+        #: The programs the last call started.
+        self.started = []
+
+    def log(self, text, name=LOG, encoding="utf-8"):
+        """Save a log, and give its name as ``serial_monitor`` does."""
+        (self.logs / name).write_bytes(text.encode(encoding))
+        return f"serial-logs/{name}"
+
+    def call(self, tool, **arguments):
+        """Whether the answer is an error, and its text.
+
+        No call may change a file, or start a program other than the preview's.
+        """
+        self.started.clear()
+        params = {"name": tool, "arguments": arguments}
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}
+        before = everything(self.base.parent)
+        result = Server("test", "0", TOOLS).answer(json.dumps(request).encode())["result"]
+        assert everything(self.base.parent) == before
+        assert [program.command[5] for program in self.started] in ([], [str(self.script)])
+        (content,) = result["content"]
+        return result["isError"], content["text"]
+
+    def answered(self, tool, **arguments):
+        error, text = self.call(tool, **arguments)
+        assert not error, text
+        return json.loads(text)
+
+    def declined(self, tool, **arguments):
+        error, text = self.call(tool, **arguments)
+        assert error, text
+        return text
+
+
+@pytest.fixture
+def place(tmp_path, monkeypatch):
+    place = Place(tmp_path.resolve() / "given")
+    popen = subprocess.Popen
+
+    def start(command, *rest, **options):
+        place.started.append(SimpleNamespace(command=command, stdin=options.get("stdin")))
+        return popen(command, *rest, **options)
+
+    monkeypatch.setattr(subprocess, "Popen", start)
+    for name, value in {
+        OPENBUILDCORE: place.checkout,
+        OPENPARTSCORE: place.parts,
+        REFUSAL_SPEC: place.spec,
+        WORK_FOLDER: WORK,
+        BUILD_RECORDS: place.logs.parent,
+    }.items():
+        monkeypatch.setenv(name, str(value))
+    return place
+
+
+def command(*arguments):
+    """What one of the package's commands prints."""
+    result = CliRunner().invoke(cli, [str(argument) for argument in arguments])
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_every_tool_only_reads_and_none_takes_a_path():
+    tools = {tool.name: tool.as_dict() for tool in TOOLS}
+    assert len(tools) == len(TOOLS)
+    assert {name: sorted(tool["inputSchema"]["properties"]) for name, tool in tools.items()} == {
+        "firmware_plan": ["board_id", "project_id"],
+        "bus_scan_plan": ["board_id"],
+        "bus_scan_check": ["log", "project_id"],
+        "readings_check": ["board_id", "humidity", "log", "pressure", "project_id", "temperature"],
+        "bus_scan_flash_command": ["board_id", "port"],
+        "project_flash_command": ["board_id", "bus_scan_log", "port", "project_id"],
+    }
+    optional = {"board_id", "temperature", "humidity", "pressure"}
+    for name, tool in tools.items():
+        schema = tool["inputSchema"]
+        left_out = set(schema["properties"]) - set(schema["required"])
+        assert left_out == (set() if "bus_scan" in name else optional & set(schema["properties"]))
+        assert tool["annotations"]["readOnlyHint"] is True
+        assert tool["description"] and all(
+            argument["description"] for argument in schema["properties"].values()
+        )
+    json.dumps(tools)
+
+
+def test_a_range_is_two_numbers_and_every_other_argument_is_text():
+    two = {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+    for tool in TOOLS:
+        for name, argument in tool.properties.items():
+            told = {key: value for key, value in argument.items() if key != "description"}
+            is_range = name in ("temperature", "humidity", "pressure")
+            assert told == (two if is_range else {"type": "string"}), name
+
+
+class TestPlans:
+    @pytest.mark.parametrize("board", BUS_SCAN_BOARD_IDS)
+    def test_a_projects_plan_is_the_one_the_command_prints(self, place, board):
+        plan = place.answered("firmware_plan", project_id=PROJECT_ID, board_id=board)
+        printed = command(
+            *("firmware-plan", place.manifest, "--work-folder", WORK),
+            *("--board-id", board, "--parts", place.parts),
+        )
+        assert plan == json.loads(printed)
+        assert plan["board_lookup"]["ref"] == "U1"
+
+    def test_two_ids_and_none_given_names_both(self, place):
+        said = place.declined("firmware_plan", project_id=PROJECT_ID)
+        assert said.startswith("refused: board_id: ")
+        assert all(board in said for board in BUS_SCAN_BOARD_IDS)
+
+    def test_a_board_the_record_does_not_list(self, place):
+        said = place.declined("firmware_plan", project_id=PROJECT_ID, board_id="esp32:esp32:other")
+        assert said.startswith("refused: board_id: ")
+
+    @pytest.mark.parametrize("board", BUS_SCAN_BOARD_IDS)
+    def test_the_bus_scans_plan_is_the_one_the_command_prints(self, place, board):
+        plan = place.answered("bus_scan_plan", board_id=board)
+        printed = command("bus-scan-plan", "--work-folder", WORK, "--board-id", board)
+        assert plan == json.loads(printed)
+
+    def test_a_board_without_a_bus_scan(self, place):
+        assert place.declined("bus_scan_plan", board_id="a:b:c").startswith("refused: board_id: ")
+
+    @pytest.mark.parametrize("project", ["", "../x", "a/b", "a\\b", "C:x", "con", "A", "x.json"])
+    def test_an_id_that_is_no_id(self, place, project):
+        said = place.declined("firmware_plan", project_id=project, board_id=BOARD)
+        assert said.startswith("refused: project_id: ")
+
+    def test_an_unknown_project(self, place):
+        said = place.declined("firmware_plan", project_id="other", board_id=BOARD)
+        assert said.startswith("refused: OpenBuildCore has no project other: ")
+        assert "other.json" in said
+
+    def test_a_manifest_that_cannot_be_read(self, place):
+        place.manifest.with_name("folder.json").mkdir()
+        said = place.declined("firmware_plan", project_id="folder", board_id=BOARD)
+        assert said.startswith("refused: a file could not be read: ")
+
+    @pytest.mark.parametrize(
+        "text, says",
+        [
+            ("{", "is not JSON"),
+            pytest.param("[" * 200_000, "is not JSON", id="nested"),
+            ("[]", f"is not the manifest of {PROJECT_ID}"),
+            ('{"id": "other"}', f"is not the manifest of {PROJECT_ID}"),
+            ("{}", f"is not the manifest of {PROJECT_ID}"),
+        ],
+    )
+    def test_a_file_that_is_not_the_projects_manifest(self, place, text, says):
+        place.manifest.write_text(text, encoding="utf-8")
+        said = place.declined("firmware_plan", project_id=PROJECT_ID, board_id=BOARD)
+        assert said.startswith("refused: ") and says in said
+
+
+class TestBusScan:
+    def check(self, place, text):
+        return place.call("bus_scan_check", project_id=PROJECT_ID, log=place.log(text))
+
+    @pytest.mark.parametrize("found, passed", [((SENSOR, DISPLAY), True), ((DISPLAY,), False)])
+    def test_the_result_is_the_one_the_command_prints(self, place, found, passed):
+        error, text = self.check(place, scan(*found))
+        result = json.loads(text)
+        assert (error, result["passed"], result["problems"] == []) == (False, passed, passed)
+        printed = CliRunner().invoke(
+            cli,
+            [
+                *("bus-scan-check", str(place.logs / LOG), "--json"),
+                *("--manifest", str(place.manifest)),
+                *("--preview", str(place.preview)),
+            ],
+        )
+        assert result == {**json.loads(printed.output), **SAVED}
+
+    def test_the_log_by_its_name_alone(self, place):
+        place.log(scan(SENSOR, DISPLAY))
+        assert place.answered("bus_scan_check", project_id=PROJECT_ID, log=LOG)["passed"]
+
+    def test_a_log_with_no_whole_scan_does_not_pass(self, place):
+        error, text = self.check(place, scan(SENSOR, DISPLAY).splitlines()[0])
+        assert not error and json.loads(text)["passed"] is False
+
+    def test_a_project_with_no_bus_is_neither_passed_nor_failed(self, place):
+        place.preview.write_text(json.dumps({**PREVIEW, "i2c": []}), encoding="utf-8")
+        error, text = self.check(place, scan(SENSOR, DISPLAY))
+        assert error and text.startswith("cannot be judged: preview: ")
+
+    def test_a_log_that_is_not_there(self, place):
+        said = place.declined("bus_scan_check", project_id=PROJECT_ID, log=LOG)
+        assert said.startswith("cannot be judged: ") and "cannot be read" in said
+
+    def test_a_log_that_is_too_long(self, place):
+        log = place.log("\n" * 1_000_001)
+        said = place.declined("bus_scan_check", project_id=PROJECT_ID, log=log)
+        assert said == "cannot be judged: capture: is longer than 1000000 characters"
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "",
+            "serial-logs/",
+            "build-record.json",
+            "../serial-1-a.log",
+            "serial-logs/../serial-1-a.log",
+            "serial-logs/serial-logs/serial-1-a.log",
+            "serial-logs\\serial-1-a.log",
+            "/serial-1-a.log",
+            "C:/logs/serial-1-a.log",
+            "serial-1-a/../b.log",
+            "serial-1-a.log\n",
+            "serial-1-a.log:b",
+            "serial-1-a.txt",
+            "serial-1-A.log",
+            "serial-1-.log",
+            "serial--a.log",
+            "serial-\u0661-a.log",
+            "serial-12345678901234-a.log",
+            f"serial-1-{'a' * 33}.log",
+        ],
+    )
+    def test_what_is_not_the_name_of_a_log(self, place, name):
+        said = place.declined("bus_scan_check", project_id=PROJECT_ID, log=name)
+        assert said.startswith("cannot be judged: ") and "is not a log's name" in said
+
+    @pytest.mark.parametrize("name", ["serial-0-a.log", f"serial-9999999999999-{'z_-9' * 8}.log"])
+    def test_the_shortest_and_the_longest_name(self, place, name):
+        log = place.log(scan(SENSOR, DISPLAY), name)
+        assert place.answered("bus_scan_check", project_id=PROJECT_ID, log=log)["log"] == log
+
+
+class TestPreview:
+    def preview(self, place):
+        return mcp_server._preview(mcp_server._project(PROJECT_ID))
+
+    def test_how_it_is_called(self, place, monkeypatch):
+        monkeypatch.setenv("SOME_KEY", "secret")
+        monkeypatch.setenv("OBC_STORE", "somewhere")
+        days = [date.today().isoformat()]
+        data, preview = self.preview(place)
+        days.append(date.today().isoformat())
+        assert json.loads(data) == preview
+        called = preview["called"]
+        assert called["arguments"].pop(3) in days
+        assert called["arguments"] == [
+            *(PROJECT_ID, "--json", "--as-of", "--max-age-days", "30"),
+            *("--parts", str(place.parts), "--spec", str(place.spec)),
+        ]
+        assert not {"SOME_KEY", "OBC_STORE", "PATH", OPENBUILDCORE} & set(called["environment"])
+        assert called["isolated"] == 1
+        # Without this it would have the server's own input: the client's messages.
+        assert [program.stdin for program in place.started] == [subprocess.DEVNULL]
+
+    @pytest.mark.parametrize(
+        "script, says",
+        [
+            (f"print('{DECLINED}'); raise SystemExit(1)", "(exit code 1): no list; no part"),
+            ("raise SystemExit(1)", "(exit code 1): it does not say why"),
+            ("import sys; print('no such id', file=sys.stderr); sys.exit(2)", "2): no such id"),
+            ("raise SystemExit('a notice\\nthe reason\\n')", "(exit code 1): the reason"),
+            ("import os; os.write(2, b'caf\\xe9'); raise SystemExit(2)", "2): caf"),
+            ("print('{}'); raise SystemExit('an error')", "(exit code 1): an error"),
+            ("print('[]'); raise SystemExit('an error')", "(exit code 1): an error"),
+            ("print('[' * 200000); raise SystemExit('an error')", "1): an error"),
+            ("print('text')", "preview is not JSON"),
+            ("print('[' * 200000)", "preview is not JSON"),
+        ],
+    )
+    def test_when_there_is_none(self, place, script, says):
+        place.script.write_text(script, encoding="utf-8")
+        said = place.declined("bus_scan_check", project_id=PROJECT_ID, log=place.log(scan(SENSOR)))
+        assert said.startswith("cannot be judged: OpenBuildCore") and says in said
+
+    def test_a_crash_is_told_in_one_line(self, place, capsys):
+        script = "def plan():\n    raise LookupError('no such part')\n\nplan()\n"
+        place.script.write_text(script, encoding="utf-8")
+        with pytest.raises(InputRefused) as caught:
+            self.preview(place)
+        assert str(caught.value) == (
+            f"OpenBuildCore gives no preview of {PROJECT_ID} (exit code 1): "
+            "LookupError: no such part"
+        )
+        # Where it crashed is for a person, who can read the server's error output.
+        printed = capsys.readouterr()
+        assert printed.out == "" and "Traceback" in printed.err and "in plan" in printed.err
+
+    def test_a_long_error_is_cut(self, place):
+        script = "import sys; sys.exit('the reason ' + 'a' * 5000)"
+        place.script.write_text(script, encoding="utf-8")
+        with pytest.raises(InputRefused) as caught:
+            self.preview(place)
+        assert "(exit code 1): the reason aa" in str(caught.value) and len(str(caught.value)) < 1200
+
+    def test_one_that_does_not_end(self, place, monkeypatch):
+        monkeypatch.setattr(mcp_server, "_PREVIEW_SECONDS", 1)
+        place.script.write_text("import time; time.sleep(60)", encoding="utf-8")
+        with pytest.raises(InputRefused, match="took more than 1 seconds"):
+            self.preview(place)
+
+    def test_a_manifest_that_changes_meanwhile(self, place):
+        change = f"open({str(place.manifest)!r}, 'a').write(' '); print('{{}}')"
+        place.script.write_text(change, encoding="utf-8")
+        with pytest.raises(InputRefused, match="changed while it was read"):
+            self.preview(place)
+
+
+class TestReadings:
+    @pytest.fixture
+    def elf(self, place, monkeypatch):
+        """The ELF file of the project's build, in a work folder that exists here."""
+
+        def plan(*given):
+            return plan_moved(plan_build(*given), str(place.base / "w"))
+
+        monkeypatch.setattr(mcp_server, "plan_build", plan)
+        out = place.base / "w" / "projects" / PROJECT_ID / "out"
+        out.mkdir(parents=True)
+        (out / f"{PROJECT_SKETCH}.ino.elf").write_bytes(b"\x7fELF and the rest")
+        return out / f"{PROJECT_SKETCH}.ino.elf"
+
+    def log(self, place, elf):
+        build = hashlib.sha256(elf.read_bytes()).hexdigest()
+        return place.log(capture(line(1, elf=build), line(2, elf=build)))
+
+    def ask(self, place, log, **ranges):
+        given = {"project_id": PROJECT_ID, "board_id": BOARD, "log": log, **ranges}
+        return place.call("readings_check", **given)
+
+    @pytest.mark.parametrize(
+        "ranges, passed",
+        [
+            ({}, True),
+            ({"temperature": [20, 22.5], "humidity": None}, True),
+            ({"pressure": [300, 400]}, False),
+        ],
+    )
+    def test_the_result_is_the_one_the_command_prints(self, place, elf, ranges, passed):
+        error, text = self.ask(place, self.log(place, elf), **ranges)
+        assert not error, text
+        given = [
+            str(word)
+            for name, limits in ranges.items()
+            if limits
+            for word in (f"--{name}", *limits)
+        ]
+        printed = CliRunner().invoke(
+            cli, ["readings-check", str(place.logs / LOG), "--json", "--elf", str(elf), *given]
+        )
+        result, expected = json.loads(text), {**json.loads(printed.output), **SAVED}
+        assert result["passed"] is passed
+        # The board's name in the log, which is not what the tools call a board_id.
+        expected["board"] = expected.pop("board_id")
+        assert expected["board"] == "adafruit-qtpy-esp32s3"
+        assert result == expected
+
+    def test_readings_of_another_build_do_not_pass(self, place, elf):
+        log = self.log(place, elf)
+        elf.write_bytes(b"\x7fELF of a later build")
+        error, text = self.ask(place, log)
+        assert not error and json.loads(text)["passed"] is False
+
+    def test_no_build_is_neither_passed_nor_failed(self, place, elf):
+        log = self.log(place, elf)
+        elf.unlink()
+        error, text = self.ask(place, log)
+        assert error and text.startswith("cannot be judged: ") and "cannot be read" in text
+
+    def test_a_log_that_is_too_long(self, place, elf):
+        error, text = self.ask(place, place.log("\n" * 4_000_001))
+        assert error
+        assert text == "cannot be judged: capture: is longer than 4000000 characters"
+
+    def test_a_long_log_is_read_to_its_end(self, place, elf):
+        build = hashlib.sha256(elf.read_bytes()).hexdigest()
+        printed = "\n" * 2_000_000 + capture(line(1, elf=build), line(2, elf=build))
+        error, text = self.ask(place, place.log(printed, encoding="utf-16"))
+        assert not error and json.loads(text)["passed"] is True
+
+    @pytest.mark.parametrize("limits", [[5], [5, 1], ["1", "5"], {"low": 1}, 5, [True, 5], "15"])
+    def test_a_range_that_is_none(self, place, elf, limits):
+        error, text = self.ask(place, self.log(place, elf), temperature=limits)
+        assert error and text.startswith("cannot be judged: ") and "temperature" in text
+
+    def test_a_board_is_asked_for(self, place, elf):
+        log = self.log(place, elf)
+        said = place.declined("readings_check", project_id=PROJECT_ID, log=log)
+        assert said.startswith("cannot be judged: board_id: ")
+
+    def test_a_board_the_sketch_is_not_for(self, place, elf):
+        asked = {"project_id": PROJECT_ID, "log": self.log(place, elf)}
+        said = place.declined("readings_check", board_id="esp32:esp32:XIAO_ESP32S3_Plus", **asked)
+        assert said.startswith("cannot be judged: board_id: env_monitor_modules is for ")
+        assert said.endswith(", not for esp32:esp32:XIAO_ESP32S3_Plus")
+
+
+class TestUploadCalls:
+    @pytest.fixture
+    def built(self, place, bench, monkeypatch):  # noqa: F811
+        """The work folder, with a build of the bus scan and one of the project in it."""
+        bench.build()
+        build_for_upload(bench)
+        monkeypatch.setattr(subprocess, "run", RUN)
+        return bench
+
+    def ask(self, place, text, **changes):
+        given = {"project_id": PROJECT_ID, "board_id": BOARD, "port": "COM3"}
+        return place.call(
+            "project_flash_command", **{**given, "bus_scan_log": place.log(text), **changes}
+        )
+
+    def test_the_bus_scans(self, place, built):
+        arguments, reference = built.flash()
+        assert place.answered("bus_scan_flash_command", board_id=BOARD, port="COM3") == {
+            "command": display_lines(arguments),
+            "build_record_reference": reference,
+        }
+
+    def test_a_projects_is_the_one_the_two_commands_print(self, place, built, tmp_path):
+        error, text = self.ask(place, scan(SENSOR, DISPLAY))
+        assert not error, text
+        answer = json.loads(text)
+        kept = tmp_path / "scan.json"
+        command(
+            *("bus-scan-check", place.logs / LOG, "--manifest", place.manifest),
+            *("--preview", place.preview, "--save", kept),
+        )
+        printed = command(
+            *("flash-command", "--board-id", BOARD, "--port", "COM3", "--work-folder", WORK),
+            *("--binary-path", f"{WORK}\\projects\\{PROJECT_ID}\\out"),
+            *("--manifest", place.manifest, "--bus-scan", kept),
+        )
+        reference = answer.pop("build_record_reference")
+        lines = answer.pop("command") + [f"build record reference: {json.dumps(reference)}"]
+        assert printed.splitlines() == lines
+        assert answer == SAVED
+
+    @pytest.mark.parametrize("log, says", [(scan(DISPLAY), "U2"), ("", "no whole scan")])
+    def test_a_scan_that_did_not_pass(self, place, built, log, says):
+        error, text = self.ask(place, log)
+        assert error and text.startswith("refused: the bus scan did not pass: ")
+        assert says in text and "upload" not in text
+
+    def test_a_scan_that_cannot_be_judged(self, place, built):
+        place.preview.write_text(json.dumps({**PREVIEW, "i2c": []}), encoding="utf-8")
+        error, text = self.ask(place, scan(SENSOR, DISPLAY))
+        assert error and text.startswith("refused: preview: ")
+
+    @pytest.mark.parametrize("port", ["/dev/ttyUSB0", "COM0", "COM3 & calc", ""])
+    def test_a_port_that_is_none(self, place, built, port):
+        for error, text in (
+            self.ask(place, scan(SENSOR, DISPLAY), port=port),
+            place.call("bus_scan_flash_command", board_id=BOARD, port=port),
+        ):
+            assert error and text.startswith("refused: port: ")
+
+    @pytest.mark.parametrize("project", ["bus-scan", PROJECT_ID])
+    def test_a_build_that_has_changed(self, place, built, project):
+        for path in (built.base / "projects" / project / "out").glob("*.ino.bin"):
+            path.write_bytes(path.read_bytes() + b"x")
+        if project == "bus-scan":
+            error, text = place.call("bus_scan_flash_command", board_id=BOARD, port="COM3")
+        else:
+            error, text = self.ask(place, scan(SENSOR, DISPLAY))
+        assert error and text.startswith("refused: ")
+
+    def test_no_build(self, place, bench, monkeypatch):  # noqa: F811
+        monkeypatch.setattr(subprocess, "run", RUN)
+        error, text = self.ask(place, scan(SENSOR, DISPLAY))
+        assert error and text.startswith("refused: ")
+        said = place.declined("bus_scan_flash_command", board_id=BOARD, port="COM3")
+        assert said.startswith("refused: ")
+
+
+#: What each tool that needs no build is called with, and the variables it reads.
+NEEDS = {
+    "firmware_plan": (
+        {"project_id": PROJECT_ID, "board_id": BOARD},
+        [OPENBUILDCORE, OPENPARTSCORE, WORK_FOLDER],
+    ),
+    "bus_scan_plan": ({"board_id": BOARD}, [WORK_FOLDER]),
+    "bus_scan_check": (
+        {"project_id": PROJECT_ID, "log": LOG},
+        [OPENBUILDCORE, OPENPARTSCORE, REFUSAL_SPEC, BUILD_RECORDS],
+    ),
+}
+VARIABLES = {OPENBUILDCORE, OPENPARTSCORE, REFUSAL_SPEC, WORK_FOLDER, BUILD_RECORDS}
+
+
+class TestSettings:
+    @pytest.mark.parametrize("tool", NEEDS)
+    def test_a_tool_asks_for_what_it_needs_and_no_more(self, place, monkeypatch, tool):
+        place.log(scan(SENSOR, DISPLAY))
+        arguments, needs = NEEDS[tool]
+        for name in VARIABLES - set(needs):
+            monkeypatch.delenv(name)
+        place.answered(tool, **arguments)
+        assert bool(place.started) == (REFUSAL_SPEC in needs)
+        for name in needs:
+            for value in ("", " ", None):
+                with monkeypatch.context() as patch:
+                    patch.setenv(name, value or "")
+                    if value is None:
+                        patch.delenv(name)
+                    said = place.declined(tool, **arguments)
+                assert f"{name} is not set in this server's configuration" in said
+
+    @pytest.mark.parametrize("name", sorted(VARIABLES - {WORK_FOLDER}))
+    def test_a_folder_that_is_not_a_full_path(self, place, monkeypatch, name):
+        place.log(scan(SENSOR, DISPLAY))
+        monkeypatch.setenv(name, "somewhere")
+        said = place.declined("bus_scan_check", project_id=PROJECT_ID, log=LOG)
+        assert f"{name} is not a full path: somewhere" in said
+
+    def test_the_planner_checks_the_work_folder(self, place, monkeypatch):
+        monkeypatch.setenv(WORK_FOLDER, "C:\\w")
+        said = place.declined("bus_scan_plan", board_id=BOARD)
+        assert said.startswith("refused: work_folder: ")
+
+
+class TestProcess:
+    def test_only_the_protocol_reaches_the_client(self, monkeypatch):
+        def loud():
+            print("a stray line, caf\u00e9 \udc80")
+            return {}
+
+        request = {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "loud"}}
+        given, out, errors = io.BytesIO(json.dumps(request).encode()), io.BytesIO(), io.BytesIO()
+        monkeypatch.setattr(mcp_server, "TOOLS", [Tool("loud", "", {}, (), loud)])
+        monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=given))
+        monkeypatch.setattr(sys, "stdout", SimpleNamespace(buffer=out))
+        monkeypatch.setattr(sys, "stderr", io.TextIOWrapper(errors, encoding="cp1252"))
+        mcp_server.main()
+        assert json.loads(out.getvalue())["result"]["isError"] is False
+        assert errors.getvalue().decode("utf-8").rstrip() == "a stray line, caf\u00e9 \\udc80"
+
+    def test_the_server_itself(self, place):
+        place.log(scan(SENSOR, DISPLAY))
+        requests = [
+            ("initialize", {"protocolVersion": "2024-11-05"}),
+            ("tools/list", {}),
+            *(
+                ("tools/call", {"name": tool, "arguments": arguments})
+                for tool, (arguments, _) in NEEDS.items()
+            ),
+        ]
+        lines = [json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})]
+        for number, (method, params) in enumerate(requests):
+            message = {"jsonrpc": "2.0", "id": number, "method": method, "params": params}
+            lines.append(json.dumps(message))
+        run = subprocess.run(
+            [sys.executable, "-m", "accelerapp.firmware.mcp_server"],
+            input="\n".join(lines).encode(),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env={**os.environ, "PYTHONPATH": str(Path(mcp_server.__file__).parents[2])},
+            timeout=120,
+        )
+        assert (run.returncode, run.stderr) == (0, b"")
+        first, second, *called = [json.loads(one)["result"] for one in run.stdout.splitlines()]
+        assert first["serverInfo"] == {"name": "accelerapp-firmware", "version": __version__}
+        assert [tool["name"] for tool in second["tools"]] == [tool.name for tool in TOOLS]
+        for (tool, (arguments, _)), result in zip(NEEDS.items(), called):
+            assert result["isError"] is False
+            assert json.loads(result["content"][0]["text"]) == place.answered(tool, **arguments)
+        assert len(called) == len(NEEDS)

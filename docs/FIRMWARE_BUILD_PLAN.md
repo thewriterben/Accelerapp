@@ -53,6 +53,10 @@ key, `board_lookup`. Without it, `--board-id` is needed and no record is read.
 `firmware-build` takes the two in the same three ways as `firmware-plan`; the
 record it saves does not have `board_lookup`.
 
+An assistant can ask for what `firmware-plan`, `bus-scan-plan` and `flash-command`
+print, through `accelerapp.firmware.mcp_server` (`FIRMWARE_MCP_SERVER.md`). That
+server runs no build.
+
 Both use the manifest's `firmware` block and its `id`, and with
 `--parts` its bill of materials (`bom`) too. The manifest's `name` is display
 text and is not used.
@@ -230,12 +234,11 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
    `directories.builtin.libraries` is not set: the manual read gives no default
    for it, and its effect is not known.
 
-10. **Commands, not a server.** The studio plan recommends an MCP server in
-    Accelerapp (OD-17, undecided). Accelerapp has no MCP server and no MCP
-    dependency; it has this `click` command line and an HTTP module. The
-    functions are the tool; the commands make them reachable today. A server
-    tool is one small wrapper around the same functions once OD-17 is
-    decided and its dependency is allowed.
+10. **Functions first, then commands, then a server.** The functions are the tool.
+    The `click` commands made them reachable before it was decided whether
+    Accelerapp gets an MCP server (OD-17 in the studio plan; Benji chose one on
+    2026-12-22). The server has tools for the commands that only read. Each is a
+    small wrapper around the same functions (`FIRMWARE_MCP_SERVER.md`).
 
 11. **A copy of the source is compiled, not the source.** The ESP32 core 4.0.0
     writes into the folder it compiles: its `platform.txt` copies the finished
@@ -319,7 +322,8 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
     expected address before the project's firmware is flashed. The kept result has
     the SHA-256 of the manifest it was judged with, and it counts only for that
     manifest, byte for byte. A change since then may be one of the wiring, and the
-    command does not look at what changed.
+    command does not look at what changed. The MCP server keeps no result: its tool
+    judges the log again at the call (`FIRMWARE_MCP_SERVER.md`, decision 3).
 
 21. **After a change to the sketch, the last build gets no upload call** (Benji's
     choice for a project's sketch, 2026-12-22; the bus scan's is checked in the same

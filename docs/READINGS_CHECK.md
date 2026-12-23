@@ -76,7 +76,8 @@ accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
 | 1 | It failed |
 | 2 | It cannot be judged, for a reason listed under "Outcomes". Also when the command was given wrongly or interrupted. The message says which |
 
-A range you leave out is not guessed: the answer says which readings had none.
+A range you leave out is not guessed: the answer says which readings had none. An
+assistant can ask for this check too (`FIRMWARE_MCP_SERVER.md`).
 
 ## What the sketch prints
 
