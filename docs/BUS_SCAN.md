@@ -9,6 +9,11 @@ There are two sketches, each for one board. **Both compile, and no board has run
 either.** What is said here about how the ESP32 Arduino core behaves on a board
 comes from reading its source (see "Sources").
 
+The tests also run both sketches on a computer, against a simulated bus. Where
+neither `g++` nor `clang++` is on the path, they skip that part. The simulated bus
+is this project's own model of the core's I2C calls, so it shows what a sketch
+prints for an answer, not that a real part gives it.
+
 ## Using it
 
 The sketches are in `src/accelerapp/firmware/test_sketches`. The board id says which
@@ -188,8 +193,9 @@ It cannot be judged when:
 
 **The check cannot expect a part that is soldered to the board.** What must answer
 comes from the parts and wires in the manifest. The Robot Board's motion sensor is
-neither: it comes with the board, and the board's record gives its pins and address
-only as a sentence (`imu_as_printed`), which nothing here or in OpenBuildCore reads.
+neither: it comes with the board. The board's record gives its address only as a
+sentence (`imu_as_printed`), and its pins only as printed text and net names.
+Nothing here or in OpenBuildCore reads any of that.
 
 Tried on 2026-12-22, with captures and manifests written by hand:
 
@@ -226,8 +232,9 @@ Each is cheap to change until a board has run a sketch.
 1. **`Wire1` on the QT Py, `Wire` on the Robot Board.** In the core's files for the
    QT Py `Wire1`'s default pins are `SDA1` (41) and `SCL1` (40), and the manifest
    wires the modules to `SDA1` and `SCL1`. `Wire` is another pair, pins 7 and 6. For
-   the Robot Board's module the core names one pair, pins 5 and 6. Those are also `D4`
-   and `D5`, and the sketch uses these names because the board's record does.
+   the Robot Board's module the core's `SDA` and `SCL` are pins 5 and 6. Those are
+   also `D4` and `D5`, and the sketch uses these names because the board's record
+   does.
 2. **The scan repeats.** `Serial` is the board's own USB port, and the core drops
    what is printed while nothing is connected to it. On the Robot Board it keeps the
    newest 256 bytes. A sketch refuses to compile with "USB CDC On Boot" off, because
@@ -241,8 +248,8 @@ Each is cheap to change until a board has run a sketch.
    pass is not evidence that the resistors are there.
 6. **The Robot Board's sketch uses no pin but `D4` and `D5`.** The module's other
    numbered pins go to motor drivers, servo ports and more (OBC Master,
-   `docs/xiao-robot/HARDWARE.md`, section 3). A test fails when the sketch names
-   another pin or calls a function it does not call now.
+   `docs/xiao-robot/HARDWARE.md`, section 3). A test fails when the sketch uses a
+   `D` name other than `D4` and `D5`, or calls a function it does not call now.
 
 ## What a first run still needs
 

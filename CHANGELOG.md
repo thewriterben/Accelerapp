@@ -13,11 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Seeed Studio's XIAO Robot Board that scans the I2C bus its motion sensor and its two
   Grove I2C ports share, and prints what answered in the form of the QT Py's sketch.
   It compiles for the module on that board, a XIAO ESP32-S3 Plus, and no board has run
-  it.
+  it. A test runs both sketches on a computer, against a simulated bus, where there is
+  a C++ compiler.
 - `accelerapp bus-scan-plan` and `bus-scan-build`: take the board id
   `esp32:esp32:XIAO_ESP32S3_Plus` and use that sketch for it. `flash-command` prints
-  the upload call of such a build. `firmware-build` takes the id too, but its one
-  sketch is for the QT Py and does not compile for it.
+  the upload call of such a build. `firmware-build` refuses the id, because its one
+  sketch is for the QT Py.
 - `accelerapp bus-scan-check`: cannot expect a part that is soldered to the board, as
   that motion sensor is. `docs/BUS_SCAN.md` says what it does then and what to read
   instead. Three of its refusals now say "bus" or "pins" where they said "socket".
@@ -40,8 +41,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `accelerapp firmware-build MANIFEST`: compiles the sketch that a manifest's firmware
   block names, when this package carries it, and saves the same kind of record as
   `bus-scan-build`. `env_monitor_modules` is the only one so far. It refuses a
-  `source`, a secret, a library, and any core or board id but those of the bus scan.
-  It flashes nothing.
+  `source`, a secret, a library, any core but the bus scan's, and any board id the
+  sketch is not for. It flashes nothing.
 - `accelerapp.firmware.build_run.build_project`: the function behind it.
   `docs/FIRMWARE_BUILD_PLAN.md` has the rest.
 

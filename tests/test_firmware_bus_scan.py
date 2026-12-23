@@ -12,6 +12,8 @@ import ast
 import copy
 import json
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -36,6 +38,8 @@ PREVIEW = json.loads((FIXTURES / "preview.json").read_text(encoding="utf-8"))
 SKETCHES = Path(bus_scan.__file__).parent / "test_sketches"
 QTPY = "bus_scan_qtpy_esp32s3"
 ROBOT_BOARD = "bus_scan_xiao_robot_board"
+#: Runs either of them on this computer, against a simulated bus.
+HOST = Path(__file__).parent / "firmware_host" / "bus_scan.cpp"
 
 SENSOR, SENSOR_OTHER = 0x77, 0x76
 DISPLAY, DISPLAY_OTHER = 0x3D, 0x3C
@@ -279,7 +283,21 @@ class TestRefuses:
             preview["i2c"]["buses"][0]["modules"][0]["clock"] = clock
 
         preview = changed(PREVIEW, edit)
-        assert "clock of U2" in refused("preview", scan(SENSOR), preview=preview)
+        reason = refused("preview", scan(SENSOR), preview=preview)
+        assert reason == "does not show the clock of U2 on the bus the sketch scans"
+
+    def test_a_clock_the_manifest_does_not_wire(self):
+        def edit(manifest):
+            manifest["wiring"] = [w for w in manifest["wiring"] if w["net"] != "SCL1"]
+
+        manifest = changed(MANIFEST, edit)
+        reason = refused("manifest", scan(SENSOR), manifest=manifest)
+        assert reason == "does not wire both pins of the bus the sketch scans"
+
+    def test_two_buses_on_the_scanned_pins(self):
+        preview = changed(PREVIEW, lambda p: p["i2c"]["buses"].append(bus_of(p)))
+        reason = refused("preview", scan(SENSOR), preview=preview)
+        assert reason == "has 2 buses on the pins the sketch scans, and the check reads one"
 
     def test_a_board_named_twice(self):
         manifest = changed(MANIFEST, lambda m: m["bom"].append(dict(m["bom"][0], ref="U9")))
@@ -312,7 +330,7 @@ def one_answer(name, address):
 
 
 class TestSketches:
-    """The sketches cannot be compiled here, so their text is held to the grammar."""
+    """What can be read in the sketches' text, with no compiler."""
 
     def test_these_are_all_there_are(self):
         assert {path.name for path in SKETCHES.iterdir()} == {QTPY, ROBOT_BOARD}
@@ -364,6 +382,39 @@ class TestSketches:
             *("defined", "static_assert", "setup", "loop", "if", "for"),
             *("begin", "printf", "delay", "beginTransmission", "endTransmission"),
         }
+
+
+@pytest.mark.parametrize("name", [QTPY, ROBOT_BOARD])
+def test_what_a_sketch_prints_on_a_simulated_bus(tmp_path, name):
+    """Compiled for this computer. This is not a run on a board."""
+    compiler = shutil.which("g++") or shutil.which("clang++")
+    if compiler is None:
+        pytest.skip("there is no C++ compiler on the path")
+    for header in ("Arduino.h", "Wire.h"):
+        (tmp_path / header).write_text("")
+    program = tmp_path / "host.exe"
+    command = [compiler, "-o", program, "-D", f"SKETCH_{name}", "-I", tmp_path]
+    command += ["-I", SKETCHES / name, HOST]
+    subprocess.run([str(word) for word in command], check=True, timeout=300)
+
+    answers = ["-", "6A=0", "07=0,08=0,77=0,78=0", "3C=4,6A=0,6B=5,6C=0", "bus-off", "6A=0"]
+    capture = subprocess.run(
+        [str(program), *answers],
+        check=True,
+        timeout=60,
+        stdout=subprocess.PIPE,
+        universal_newlines=True,
+    ).stdout
+    scans, damaged = read_scans(capture)
+    assert damaged == 0
+    assert [(one.number, one.start_failed, one.found, one.errors) for one in scans] == [
+        (1, False, (), ()),
+        (2, False, (0x6A,), ()),
+        (3, False, (0x08, 0x77), ()),
+        (4, False, (0x6A, 0x6C), ((0x3C, 4), (0x6B, 5))),
+        (5, True, (), ()),
+        (6, False, (0x6A,), ()),
+    ]
 
 
 def test_module_opens_and_starts_nothing():

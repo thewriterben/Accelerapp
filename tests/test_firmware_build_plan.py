@@ -310,19 +310,22 @@ class TestBusScanPlan:
             "esp32:esp32:XIAO_ESP32S3",  # the module without "Plus"
             "esp32:esp32:XIAO_ESP32S3_PLUS",  # the board's name in the core, not its id
             BOARD,
-            "",
-            None,
-            BOARDS[0] + ":CDCOnBoot=default",
         ],
     )
     def test_any_other_board(self, board):
+        reason = refused("board_id", plan_bus_scan, board, WORK).reason
+        assert reason.endswith(" or ".join(self.BOARDS))
+
+    @pytest.mark.parametrize("board", ["", None, BOARDS[0] + ":CDCOnBoot=default"])
+    def test_what_is_not_a_board_id(self, board):
         refused("board_id", plan_bus_scan, board, WORK)
 
     def test_the_work_folder_is_checked(self):
         refused("work_folder", plan_bus_scan, self.BOARDS[0], "C:\\work")
 
     def test_a_project_cannot_take_its_folders(self):
-        refused("project_id", plan_build, firmware(), BOARD, WORK, "bus-scan")
+        error = refused("project_id", plan_build, firmware(), BOARD, WORK, "bus-scan")
+        assert "kept for the bus scan test sketches" in error.reason
 
     def test_its_flash_command(self):
         plan = plan_bus_scan(self.BOARDS[0], WORK)

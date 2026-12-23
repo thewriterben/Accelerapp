@@ -277,13 +277,13 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
     - a `source`: nothing here fetches one;
     - a secret: nothing here gives a build one;
     - a library: nothing here installs one;
-    - any core but `esp32:esp32` 4.0.0, and any board id but the three in
-      `BUS_SCAN.md`: which files an upload sends was read only for those.
+    - any core but `esp32:esp32` 4.0.0: which files an upload sends was read only for
+      that one, and only for the three board ids in `BUS_SCAN.md`;
+    - any board id the sketch is not for. A table in `build_run` has them, and
+      `env_monitor_modules` is for the QT Py's two.
 
-    It does not check that the sketch is for the board id. `env_monitor_modules` is
-    for the QT Py: with the XIAO Robot Board's id the last build is deleted, and then
-    the sketch's own `#error` stops the compile. With `--parts` that id is refused
-    before anything is deleted, because the QT Py's record does not list it.
+    The sketch's own `#error` also stops a compile for another board, but only after
+    the last build has been deleted.
 
 16. **The program gets a short list of variables, not the caller's.** They are the
     plan's, and `SystemRoot`, `ComSpec` and a `PATH` of three Windows folders.
@@ -522,8 +522,8 @@ see "For the slice that installs".
    ids, the board's `tinyuf2.bin`. In the record they are `upload_files`, each by its
    path under the work folder.
 9. **Deletes the last build**: its record, `build`, `out` and `copy`. Then copies
-   `source` to `copy`. All board ids share these folders, so building for one deletes
-   what was built for another.
+   `source` to `copy`. All board ids of one project share these folders, so building
+   for one deletes what was built for another.
 10. Compiles, with the output in `compile.log`. One that leaves no program in `out`
     is a failure too.
 11. Writes and prints the record. It has no time in it, so two records of the same
@@ -563,8 +563,8 @@ error. The command starts no program and writes nothing. It refuses, in this ord
    empty or that it cannot read; one about another board, project, core version or
    output folder; and one with other source files than this package's sketch has now
    (decision 21). The folder may be typed in other upper and lower case than at the
-   build. All board ids share `out`, and the programs for the QT Py's two have the same
-   name.
+   build. All board ids of one project share `out`, and the programs for the QT Py's
+   two have the same name.
 4. A configuration file that is missing or is not the one the build wrote.
    `arduino-cli` 1.4.1 reads a missing one as an empty one, and then uses its own
    folders, which are on drive C.

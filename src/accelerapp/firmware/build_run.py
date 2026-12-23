@@ -76,6 +76,15 @@ _CORE_FILES_SENT = {
     ),
     "esp32:esp32:XIAO_ESP32S3_Plus": ("tools/partitions/boot_app0.bin",),
 }
+#: The sketches a project's manifest can name, each with the board ids it is for. Those
+#: are the ones its own ``#if`` accepts. On any other board it stops the compile, which
+#: is after the last build was deleted.
+_PROJECT_SKETCHES = {
+    "env_monitor_modules": (
+        "esp32:esp32:adafruit_qtpy_esp32s3_nopsram",
+        "esp32:esp32:adafruit_qtpy_esp32s3_n4r2",
+    ),
+}
 #: ``IO_REPARSE_TAG_MOUNT_POINT``. Python has the name on Windows only.
 _JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 
@@ -179,7 +188,7 @@ def build_project(
 
     Args:
         firmware: the manifest's ``firmware`` block, as it is in the file.
-        board_id: one of :data:`.build_plan.BUS_SCAN_BOARD_IDS`.
+        board_id: one of those the sketch is for.
         work_folder: the folder every path is under, on drive A.
         project_id: the manifest's ``id``.
         program: the full path of ``arduino-cli.exe``.
@@ -188,7 +197,7 @@ def build_project(
         What :func:`build_bus_scan` raises, for the same reasons.
     """
     plan = plan_build(firmware, board_id, work_folder, project_id)
-    return _run(plan, _project_sketch(firmware), program)
+    return _run(plan, _project_sketch(firmware, plan.board_id), program)
 
 
 def _bus_scan_sketch(plan: BuildPlan) -> Path:
@@ -196,10 +205,11 @@ def _bus_scan_sketch(plan: BuildPlan) -> Path:
     return _TEST_SKETCHES / BUS_SCAN_SKETCHES[plan.board_id]
 
 
-def _project_sketch(firmware: Mapping[str, Any]) -> Path:
+def _project_sketch(firmware: Mapping[str, Any], board_id: str) -> Path:
     """The folder of the sketch a manifest names, which this package must carry.
 
-    ``firmware`` is a block :func:`.build_plan.plan_build` has accepted.
+    The sketch must be for the board. Both are ones :func:`.build_plan.plan_build` has
+    accepted.
     """
     for key, why in (
         ("source", "nothing here fetches one. The sketch is one this package carries"),
@@ -207,16 +217,19 @@ def _project_sketch(firmware: Mapping[str, Any]) -> Path:
     ):
         if firmware.get(key, "left out") is not None:
             raise BuildPlanRefused(f"firmware.{key}", f"must be null: {why}")
-    folder = Path(__file__).parent / "project_sketches"
-    carried = sorted(entry.name for entry in folder.iterdir() if entry.is_dir())
     sketch = firmware["sketch"]
-    # As text: to Windows a folder is there under any letter case.
-    if sketch not in carried:
+    if sketch not in _PROJECT_SKETCHES:
         raise BuildPlanRefused(
             "firmware.sketch",
-            f"{_shown(sketch)} is not a sketch this package carries: {', '.join(carried)}",
+            f"{_shown(sketch)} is not a sketch this package carries: "
+            f"{', '.join(_PROJECT_SKETCHES)}",
         )
-    return folder / sketch
+    boards = _PROJECT_SKETCHES[sketch]
+    if board_id not in boards:
+        raise BuildPlanRefused(
+            "board_id", f"{sketch} is for {' and '.join(boards)}, not for {board_id}"
+        )
+    return Path(__file__).parent / "project_sketches" / sketch
 
 
 def checked_flash_command(
@@ -276,7 +289,7 @@ def checked_project_flash_command(
     arguments = flash_command(board_id, port, binary_path, work_folder, project_id)
     plan = plan_build(firmware, board_id, work_folder, project_id)
     _check_supported(plan)
-    sketch = _project_sketch(firmware)
+    sketch = _project_sketch(firmware, plan.board_id)
     check_passed(bus_scan, plan.project_id, manifest)
     return arguments, _check_build(plan, sketch)
 

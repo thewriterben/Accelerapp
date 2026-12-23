@@ -10,6 +10,7 @@ import dataclasses
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1012,6 +1013,11 @@ PROJECT_ID = "env-monitor-modules"
 PROJECT_FOLDER = f"projects/{PROJECT_ID}"
 PROJECT_SKETCH = "env_monitor_modules"
 PACKAGE_PROJECT = Path(build_run.__file__).parent / "project_sketches" / PROJECT_SKETCH
+#: The boards it is for.
+PROJECT_BOARDS = (
+    "esp32:esp32:adafruit_qtpy_esp32s3_nopsram",
+    "esp32:esp32:adafruit_qtpy_esp32s3_n4r2",
+)
 
 
 def firmware(**changes):
@@ -1050,7 +1056,7 @@ class TestProject:
         assert not bench.cli.calls and untouched(bench)
         return caught.value.reason
 
-    @pytest.mark.parametrize("board", BUS_SCAN_BOARD_IDS)
+    @pytest.mark.parametrize("board", PROJECT_BOARDS)
     def test_the_record(self, bench, board):
         record = self.build(bench, board=board).as_dict()
         folder = bench.base / PROJECT_FOLDER
@@ -1123,10 +1129,26 @@ class TestProject:
         assert reason.endswith("is not a sketch this package carries: env_monitor_modules")
 
     def test_every_sketch_the_package_carries_can_be_named(self):
-        folders = list(PACKAGE_PROJECT.parent.iterdir())
-        assert [path.name for path in folders if (path / f"{path.name}.ino").is_file()] == [
-            path.name for path in folders
-        ]
+        folders = sorted(PACKAGE_PROJECT.parent.iterdir())
+        assert [path.name for path in folders] == sorted(build_run._PROJECT_SKETCHES)
+        assert all((path / f"{path.name}.ino").is_file() for path in folders)
+
+    def test_its_boards_are_the_ones_the_sketch_lets_compile(self):
+        sketch = (PACKAGE_PROJECT / f"{PROJECT_SKETCH}.ino").read_text(encoding="ascii")
+        names = re.findall(r"!defined\(ARDUINO_(\w+)\)", sketch)
+        assert tuple(f"esp32:esp32:{name.lower()}" for name in names) == PROJECT_BOARDS
+        assert build_run._PROJECT_SKETCHES[PROJECT_SKETCH] == PROJECT_BOARDS
+
+    def test_a_board_the_sketch_is_not_for_leaves_the_last_build(self, bench):
+        self.build(bench)
+        before, calls = everything(bench.base), len(bench.cli.calls)
+        with pytest.raises(BuildPlanRefused) as caught:
+            self.build(bench, board=XIAO)
+        assert caught.value.field == "board_id"
+        assert caught.value.reason == (
+            f"{PROJECT_SKETCH} is for {' and '.join(PROJECT_BOARDS)}, not for {XIAO}"
+        )
+        assert everything(bench.base) == before and len(bench.cli.calls) == calls
 
     @pytest.mark.parametrize(
         ("field", "changes", "board", "project_id"),
@@ -1285,7 +1307,7 @@ class TestProjectUploadCall:
         assert everything(bench.base) == before and len(bench.cli.calls) == calls
         return caught.value.reason
 
-    @pytest.mark.parametrize("board", BUS_SCAN_BOARD_IDS)
+    @pytest.mark.parametrize("board", PROJECT_BOARDS)
     def test_the_planners_call_and_a_reference_to_the_program(self, bench, board):
         build_for_upload(bench, board)
         before, calls = everything(bench.base), len(bench.cli.calls)
@@ -1348,7 +1370,6 @@ class TestProjectUploadCall:
     @pytest.mark.parametrize(
         "field, call",
         [
-            ("board_id", {"board": "esp32:esp32:esp32s3"}),
             ("port", {"port": "COM3; calc"}),
             ("binary_path", {"out": f"A:\\w\\projects\\{PROJECT_ID}"}),
         ],
@@ -1356,6 +1377,16 @@ class TestProjectUploadCall:
     def test_the_other_inputs(self, bench, field, call):
         build_for_upload(bench)
         self.refused(bench, field, **call)
+
+    def test_a_board_whose_upload_is_not_known(self, bench):
+        build_for_upload(bench)
+        reason = self.refused(bench, "board_id", board="esp32:esp32:esp32s3")
+        assert all(board in reason for board in BUS_SCAN_BOARD_IDS)
+
+    def test_a_board_the_sketch_is_not_for(self, bench):
+        build_for_upload(bench)
+        reason = self.refused(bench, "board_id", board=XIAO)
+        assert reason.startswith(f"{PROJECT_SKETCH} is for ")
 
     def test_a_scan_that_did_not_pass(self, bench):
         build_for_upload(bench)
@@ -1391,7 +1422,7 @@ class TestProjectUploadCall:
         """And what the reason says to do is what gives the call again."""
         build_for_upload(bench)
         sketch = package_copy(bench, PACKAGE_PROJECT)
-        monkeypatch.setattr(build_run, "_project_sketch", lambda block: sketch)
+        monkeypatch.setattr(build_run, "_project_sketch", lambda block, board_id: sketch)
         assert self.flash()
         CHANGES[change](sketch / "src" / "bme280" / "bme280.h")
         source = bench.base / PROJECT_FOLDER / "source" / PROJECT_SKETCH
