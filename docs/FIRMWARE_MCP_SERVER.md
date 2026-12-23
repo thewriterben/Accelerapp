@@ -70,8 +70,9 @@ one works without it. A tool that needs one that is not set says which.
 Which checks pass, fail or cannot be judged is in `BUS_SCAN.md` and
 `READINGS_CHECK.md`, under "Outcomes".
 
-When OpenBuildCore's preview ends with an error, the answer has the last line of what
-it wrote. The server's error output has all of it.
+When OpenBuildCore declines to preview a project, the answer has its reasons. When its
+preview stops with an error, the answer has the last line of its error output, and the
+server's own error output has all of it.
 
 `project_flash_command` cannot know whether the board has been wired differently
 since the log was saved. `log_saved` is in its answer for that reason.
