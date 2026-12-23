@@ -37,9 +37,13 @@ from accelerapp.firmware.build_run import (
     build_bus_scan,
     build_project,
     checked_flash_command,
+    checked_project_flash_command,
 )
+from accelerapp.firmware.bus_scan_result import FORMAT
 
+from .test_firmware_bus_scan import DISPLAY, FIXTURES, SENSOR, scan
 from .test_firmware_bus_scan_result import RECORD_ID, RECORD_SHA256
+from .test_firmware_bus_scan_result import run as check_scan
 
 BOARD = BUS_SCAN_BOARD_IDS[0]
 SKETCH = "bus_scan_qtpy_esp32s3"
@@ -153,14 +157,17 @@ def bench(tmp_path, monkeypatch):
     cli = FakeCli()
     monkeypatch.setattr(build_run.subprocess, "run", cli)
 
+    def place(folder):
+        return str(base) if folder == "A:\\w" else folder
+
     def plan(board, folder):
-        return plan_in(str(base) if folder == "A:\\w" else folder, board)
+        return plan_in(place(folder), board)
 
     def flash(board=BOARD, port="COM3", binary_path=OUT, project_id="bus-scan"):
         return checked_flash_command(board, port, binary_path, "A:\\w", project_id)
 
     def project_plan(block, board, folder, project_id):
-        return plan_moved(plan_build(block, board, "A:\\w", project_id), folder)
+        return plan_moved(plan_build(block, board, "A:\\w", project_id), place(folder))
 
     monkeypatch.setattr(build_run, "plan_bus_scan", plan)
     monkeypatch.setattr(build_run, "plan_build", project_plan)
@@ -196,6 +203,19 @@ def put(path):
     else:
         path.mkdir()
     return path
+
+
+def package_copy(bench, sketch):
+    """A copy of a sketch folder of the package, for a test to change."""
+    return Path(shutil.copytree(sketch, bench.base.parent / "package" / sketch.name))
+
+
+#: What another version of the package can have done to a file of a sketch.
+CHANGES = {
+    "changed": lambda path: path.write_bytes(path.read_bytes() + b"\n"),
+    "added": lambda path: path.with_name("more.h").write_bytes(b""),
+    "missing": lambda path: path.unlink(),
+}
 
 
 def link_folder(link, target):
@@ -696,7 +716,7 @@ class TestUploadCall:
         assert BUS_SCAN_BOARD_IDS[1] in self.refused(bench)
         assert bench.flash(BUS_SCAN_BOARD_IDS[1])
 
-    @pytest.mark.parametrize("key", ["output_files", "upload_files"])
+    @pytest.mark.parametrize("key", ["source_files", "output_files", "upload_files"])
     @pytest.mark.parametrize(
         "files",
         [
@@ -706,14 +726,19 @@ class TestUploadCall:
             ["path"],
             [{}],
             [{"path": f"{SKETCH}.ino.bin"}],
+            [{"path": 7, "size": 7, "sha256": "7"}],
             [{"path": [7], "size": 7, "sha256": "7"}],
             {"path": 7},
+            [],
         ],
     )
-    def test_a_list_of_files_that_cannot_be_read(self, bench, key, files):
+    def test_a_list_of_files_that_is_empty_or_cannot_be_read(self, bench, key, files):
+        """The reason is about the record. No file has changed."""
         bench.build()
         self.edit_record(bench, **{key: files})
-        self.refused(bench)
+        assert self.refused(bench) == (
+            f"{bench.record} is not a build record this version can read. Build again"
+        )
 
     @pytest.mark.parametrize("kind", ["bin", "elf"])
     def test_an_output_file_that_changed_or_is_missing(self, bench, kind):
@@ -847,7 +872,21 @@ class TestUploadCall:
             project_id="env-monitor",
             binary_path="A:\\w\\projects\\env-monitor\\out",
         )
-        assert reason == "an upload call is given only for 'bus-scan' so far, not for 'env-monitor'"
+        assert reason.startswith(
+            "'env-monitor' is not 'bus-scan'. The call for a project's sketch "
+        )
+
+    @pytest.mark.parametrize("change", CHANGES)
+    def test_a_sketch_that_is_no_longer_what_was_built(self, bench, monkeypatch, change):
+        bench.build()
+        sketch = package_copy(bench, PACKAGE_SKETCH)
+        monkeypatch.setattr(build_run, "_BUS_SCAN_FOLDER", sketch)
+        assert bench.flash()
+        CHANGES[change](sketch / f"{SKETCH}.ino")
+        assert self.refused(bench) == (
+            f"this package's {SKETCH} has changed since the build. Build again once "
+            f"{bench.source} is moved away"
+        )
 
     @pytest.mark.parametrize(
         "field, value",
@@ -1172,3 +1211,225 @@ class TestProjectCommand:
         result = self.run(bench, "--board-id", BOARD)
         assert result.exit_code == 1
         assert "could not be read, written or deleted" in result.output
+
+
+PROJECT_OUT = f"A:\\w\\projects\\{PROJECT_ID}\\out"
+
+
+def manifest_of(**changes):
+    """A project's manifest, as the bytes of its file."""
+    return json.dumps({"id": PROJECT_ID, "firmware": firmware(), **changes}).encode()
+
+
+def kept_scan(manifest, **changes):
+    """What ``bus-scan-check --save`` writes, as far as the upload call reads it."""
+    judged = {"manifest": {"sha256": hashlib.sha256(manifest).hexdigest()}}
+    result = {"project_id": PROJECT_ID, "passed": True, **changes}
+    return json.dumps({"format": FORMAT, "judged": judged, "result": result}).encode()
+
+
+def build_for_upload(bench, board=BOARD):
+    bench.cli.outputs = {f"{PROJECT_SKETCH}.ino.bin": b"project"}
+    build_project(firmware(), board, str(bench.base), PROJECT_ID, str(bench.program))
+
+
+class TestProjectUploadCall:
+    def flash(self, manifest=manifest_of(), kept=None, board=BOARD, port="COM3", out=PROJECT_OUT):
+        kept = kept_scan(manifest) if kept is None else kept
+        return checked_project_flash_command(manifest, kept, board, port, out, "A:\\w")
+
+    def refused(self, bench, field, **call):
+        """The reason, when nothing was written and nothing started."""
+        before, calls = everything(bench.base), len(bench.cli.calls)
+        with pytest.raises(BuildPlanRefused) as caught:
+            self.flash(**call)
+        assert caught.value.field == field, str(caught.value)
+        assert everything(bench.base) == before and len(bench.cli.calls) == calls
+        return caught.value.reason
+
+    @pytest.mark.parametrize("board", BUS_SCAN_BOARD_IDS)
+    def test_the_planners_call_and_a_reference_to_the_program(self, bench, board):
+        build_for_upload(bench, board)
+        before, calls = everything(bench.base), len(bench.cli.calls)
+        arguments, reference = self.flash(board=board)
+        assert arguments == flash_command(board, "COM3", PROJECT_OUT, "A:\\w", PROJECT_ID)
+        assert reference == {
+            "kind": "firmware",
+            "id": f"{PROJECT_SKETCH}.ino.bin",
+            "sha256": hashlib.sha256(b"project").hexdigest(),
+        }
+        assert RECORD_ID.fullmatch(reference["id"])
+        assert everything(bench.base) == before and len(bench.cli.calls) == calls
+
+    def test_the_bus_scans_build_is_not_the_projects(self, bench):
+        bench.build()
+        assert "Build again" in self.refused(bench, "build_record")
+        self.refused(bench, "binary_path", out=OUT)
+
+    def test_a_build_for_the_other_board(self, bench):
+        build_for_upload(bench)
+        assert "another build" in self.refused(bench, "build_record", board=BUS_SCAN_BOARD_IDS[1])
+
+    @pytest.mark.parametrize(
+        "manifest", [b"", b"{", b"[]", b"7", b"\xff", pytest.param(b"[" * 100_000, id="deep")]
+    )
+    def test_a_file_that_is_not_a_manifest(self, bench, manifest):
+        build_for_upload(bench)
+        assert self.refused(bench, "manifest", manifest=manifest) == "is not a JSON object"
+
+    @pytest.mark.parametrize(
+        "field, changes",
+        [
+            ("project_id", {"id": None}),
+            ("project_id", {"id": "../env-monitor-modules"}),
+            ("firmware", {"firmware": None}),
+            ("firmware.source", {"firmware": firmware(source="https://example.org/x")}),
+            ("firmware.secrets", {"firmware": firmware(secrets=["WIFI_PASSWORD"])}),
+            ("firmware.sketch", {"firmware": firmware(sketch="another_sketch")}),
+            (
+                "firmware.libraries",
+                {"firmware": firmware(libraries=[{"name": "Example", "version": "1.0.0"}])},
+            ),
+            (
+                "firmware.core",
+                {"firmware": firmware(core={"name": "esp32:esp32", "version": "3.0.7"})},
+            ),
+        ],
+    )
+    def test_a_manifest_that_would_not_be_built(self, bench, field, changes):
+        build_for_upload(bench)
+        self.refused(bench, field, manifest=manifest_of(**changes))
+
+    def test_a_project_with_the_bus_scans_id(self, bench):
+        """Its folders are the bus scan's, so its call would be for that sketch."""
+        bench.build()
+        manifest = manifest_of(id="bus-scan")
+        kept = kept_scan(manifest, project_id="bus-scan")
+        self.refused(bench, "project_id", manifest=manifest, kept=kept, out=OUT)
+
+    @pytest.mark.parametrize(
+        "field, call",
+        [
+            ("board_id", {"board": "esp32:esp32:esp32s3"}),
+            ("port", {"port": "COM3; calc"}),
+            ("binary_path", {"out": f"A:\\w\\projects\\{PROJECT_ID}"}),
+        ],
+    )
+    def test_the_other_inputs(self, bench, field, call):
+        build_for_upload(bench)
+        self.refused(bench, field, **call)
+
+    def test_a_scan_that_did_not_pass(self, bench):
+        build_for_upload(bench)
+        kept = kept_scan(manifest_of(), passed=False)
+        assert self.refused(bench, "bus_scan", kept=kept) == "says that the scan did not pass"
+
+    def test_a_manifest_that_changed_after_the_scan(self, bench):
+        build_for_upload(bench)
+        kept = kept_scan(manifest_of())
+        reason = self.refused(bench, "bus_scan", manifest=manifest_of() + b"\n", kept=kept)
+        assert "another version of the manifest" in reason
+
+    def test_what_is_checked_first(self, bench):
+        """One fault less each time."""
+        libraries = [{"name": "Example", "version": "1.0.0"}]
+        manifest = manifest_of(firmware=firmware(libraries=libraries))
+        kept = kept_scan(manifest_of(), passed=False)
+        self.refused(bench, "port", manifest=manifest, kept=kept, port="COM3; calc")
+        self.refused(bench, "firmware.libraries", manifest=manifest, kept=kept)
+        self.refused(bench, "bus_scan", kept=kept)
+        self.refused(bench, "build_record")
+        build_for_upload(bench)
+        assert self.flash()
+
+    def test_a_program_that_changed(self, bench):
+        build_for_upload(bench)
+        program = bench.base / PROJECT_FOLDER / "out" / f"{PROJECT_SKETCH}.ino.bin"
+        program.write_bytes(b"another")
+        self.refused(bench, "build_record")
+
+    @pytest.mark.parametrize("change", CHANGES)
+    def test_a_sketch_that_is_no_longer_what_was_built(self, bench, monkeypatch, change):
+        """And what the reason says to do is what gives the call again."""
+        build_for_upload(bench)
+        sketch = package_copy(bench, PACKAGE_PROJECT)
+        monkeypatch.setattr(build_run, "_project_sketch", lambda block: sketch)
+        assert self.flash()
+        CHANGES[change](sketch / "src" / "bme280" / "bme280.h")
+        source = bench.base / PROJECT_FOLDER / "source" / PROJECT_SKETCH
+        assert self.refused(bench, "build_record") == (
+            f"this package's {PROJECT_SKETCH} has changed since the build. Build again once "
+            f"{source} is moved away"
+        )
+        with pytest.raises(BuildPlanRefused) as caught:
+            build_for_upload(bench)
+        assert caught.value.field == "source"
+        source.rename(bench.base / "before")
+        build_for_upload(bench)
+        assert self.flash()
+
+
+class TestProjectFlashCommand:
+    """The command, with a file ``bus-scan-check --save`` made from a made-up capture."""
+
+    def files(self, bench, *found):
+        folder = bench.base.parent / "scan"
+        folder.mkdir()
+        manifest, kept = folder / "manifest.json", folder / "scan.json"
+        document = json.loads((FIXTURES / "manifest.json").read_bytes())
+        manifest.write_text(json.dumps({**document, "firmware": firmware()}))
+        check_scan(folder, scan(*found).encode(), kept, manifest=manifest)
+        return {"--project-id": "bus-scan", "--manifest": str(manifest), "--bus-scan": str(kept)}
+
+    def run(self, options, *names, out=PROJECT_OUT):
+        call = {"--board-id": BOARD, "--port": "COM3", "--binary-path": out}
+        call.update({"--work-folder": "A:\\w", **{name: options[name] for name in names}})
+        words = [word for option in call.items() for word in option]
+        return CliRunner().invoke(main, ["flash-command", *words])
+
+    def test_it_prints_the_call_and_then_the_reference(self, bench):
+        build_for_upload(bench)
+        result = self.run(self.files(bench, SENSOR, DISPLAY), "--manifest", "--bus-scan")
+        assert result.exit_code == 0, result.output
+        *lines, last = result.output.splitlines()
+        assert lines == display_lines(
+            flash_command(BOARD, "COM3", PROJECT_OUT, "A:\\w", PROJECT_ID)
+        )
+        reference = json.loads(last.partition("build record reference: ")[2])
+        assert reference["id"] == f"{PROJECT_SKETCH}.ino.bin"
+
+    def test_a_scan_that_did_not_find_the_sensor(self, bench):
+        build_for_upload(bench)
+        result = self.run(self.files(bench, DISPLAY), "--manifest", "--bus-scan")
+        assert result.exit_code == 1
+        assert result.output == "Error: refused: bus_scan: says that the scan did not pass\n"
+
+    @pytest.mark.parametrize("name", ["--manifest", "--bus-scan"])
+    def test_a_file_that_is_not_there(self, bench, name):
+        build_for_upload(bench)
+        options = self.files(bench, SENSOR, DISPLAY)
+        options[name] += ".gone"
+        result = self.run(options, "--manifest", "--bus-scan")
+        assert result.exit_code == 2
+        assert f"Invalid value for '{name}'" in result.output
+
+    @pytest.mark.parametrize("out", [OUT, PROJECT_OUT])
+    @pytest.mark.parametrize(
+        "names",
+        [
+            [],
+            ["--manifest"],
+            ["--bus-scan"],
+            ["--project-id", "--manifest"],
+            ["--project-id", "--bus-scan"],
+            ["--project-id", "--manifest", "--bus-scan"],
+        ],
+    )
+    def test_options_that_do_not_go_together(self, bench, names, out):
+        """With both sketches built, and a scan that passed."""
+        bench.build()
+        build_for_upload(bench)
+        result = self.run(self.files(bench, SENSOR, DISPLAY), *names, out=out)
+        assert result.exit_code == 2
+        assert "Give --project-id bus-scan, or both --manifest and --bus-scan." in result.output
+        assert "'arduino-cli'" not in result.output and "reference:" not in result.output

@@ -6,8 +6,9 @@ follows such a plan: it checks, compiles and hashes. It never installs a core,
 never flashes a board, and blocks ``arduino-cli``'s own downloads.
 
 :func:`build_bus_scan` builds the bus scan test sketch, and :func:`build_project` a
-project's own. Both sketches are in this package. :func:`checked_flash_command`
-gives the upload call for the first, once its files match its record.
+project's own. Both sketches are in this package. :func:`checked_flash_command` and
+:func:`checked_project_flash_command` give the upload call for each, once its files
+match its record. A project's bus scan must have passed as well.
 ``docs/FIRMWARE_BUILD_PLAN.md``, "Running a build" and "The upload call", says what
 is checked, what is deleted and what is not checked.
 """
@@ -40,6 +41,7 @@ from .build_plan import (
     plan_build,
     plan_bus_scan,
 )
+from .bus_scan_result import check_passed
 
 #: The only file name accepted for the program. A ``.cmd`` or ``.bat`` file would
 #: be started through the command interpreter, which reads its arguments again.
@@ -51,13 +53,14 @@ TRIED_VERSION = "1.4.1"
 BLOCKED_PROXY = "http://127.0.0.1:9"
 
 RECORD_NAME = "build-record.json"
-#: Marks a record :func:`checked_flash_command` can read. A record that means
-#: something else gets another number.
+#: Marks a record :func:`_check_build` can read. A record that means something else
+#: gets another number.
 RECORD_FORMAT = "accelerapp-build-record/2"
 LOG_NAME = "compile.log"
 _LOCK_NAME = "building"
 #: ``arduino-cli`` calls the program by the sketch's name and this.
 _BINARY_SUFFIX = ".ino.bin"
+_BUS_SCAN_FOLDER = Path(__file__).parent / "test_sketches" / BUS_SCAN_SKETCH
 #: ``IO_REPARSE_TAG_MOUNT_POINT``. Python has the name on Windows only.
 _JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 
@@ -146,8 +149,7 @@ def build_bus_scan(board_id: Any, work_folder: Any, program: Any) -> BuildRecord
         BuildFailed: when ``arduino-cli`` fails or leaves no program.
         OSError: when a file cannot be read, written or deleted.
     """
-    sketch = Path(__file__).parent / "test_sketches" / BUS_SCAN_SKETCH
-    return _run(plan_bus_scan(board_id, work_folder), sketch, program)
+    return _run(plan_bus_scan(board_id, work_folder), _BUS_SCAN_FOLDER, program)
 
 
 def build_project(
@@ -170,6 +172,14 @@ def build_project(
         What :func:`build_bus_scan` raises, for the same reasons.
     """
     plan = plan_build(firmware, board_id, work_folder, project_id)
+    return _run(plan, _project_sketch(firmware), program)
+
+
+def _project_sketch(firmware: Mapping[str, Any]) -> Path:
+    """The folder of the sketch a manifest names, which this package must carry.
+
+    ``firmware`` is a block :func:`.build_plan.plan_build` has accepted.
+    """
     for key, why in (
         ("source", "nothing here fetches one. The sketch is one this package carries"),
         ("secrets", "nothing here gives a build one"),
@@ -185,13 +195,13 @@ def build_project(
             "firmware.sketch",
             f"{_shown(sketch)} is not a sketch this package carries: {', '.join(carried)}",
         )
-    return _run(plan, folder / sketch, program)
+    return folder / sketch
 
 
 def checked_flash_command(
     board_id: Any, port: Any, binary_path: Any, work_folder: Any, project_id: Any
 ) -> Tuple[List[str], Dict[str, str]]:
-    """The upload call for the last build, and a build record's reference to its program.
+    """The bus scan's upload call, and a build record's reference to its program.
 
     Takes what :func:`.build_plan.flash_command` takes, and also compares the
     files with the record :func:`build_bus_scan` left. That says what they are
@@ -199,19 +209,54 @@ def checked_flash_command(
 
     Raises:
         BuildPlanRefused: for an input that fails its check, when there is no
-            finished build for this board, when a file of it, or another file an
-            upload uses, is not what it was at the build, and when something is
-            where files can be taken from instead of the installed core's own.
+            finished build for this board, when this package's sketch is not what
+            was built, when a file of the build, or another file an upload uses,
+            is not what it was at the build, and when something is where files
+            can be taken from instead of the installed core's own.
         OSError: when a file cannot be read.
     """
     arguments = flash_command(board_id, port, binary_path, work_folder, project_id)
     if project_id != BUS_SCAN_PROJECT_ID:
         raise BuildPlanRefused(
             "project_id",
-            f"an upload call is given only for {BUS_SCAN_PROJECT_ID!r} so far, not for {project_id!r}",
+            f"{project_id!r} is not {BUS_SCAN_PROJECT_ID!r}. The call for a project's sketch "
+            "needs the project's manifest and the kept result of its bus scan",
         )
-    program = _check_build(plan_bus_scan(board_id, work_folder), BUS_SCAN_SKETCH + _BINARY_SUFFIX)
-    return arguments, {"kind": "firmware", "id": program.path, "sha256": program.sha256}
+    return arguments, _check_build(plan_bus_scan(board_id, work_folder), _BUS_SCAN_FOLDER)
+
+
+def checked_project_flash_command(
+    manifest: bytes, bus_scan: bytes, board_id: Any, port: Any, binary_path: Any, work_folder: Any
+) -> Tuple[List[str], Dict[str, str]]:
+    """What :func:`checked_flash_command` gives, for a project whose bus scan passed.
+
+    The first two are the bytes of files. So the manifest that is planned from is
+    the one the scan's result is compared with.
+
+    Args:
+        manifest: the project's manifest.
+        bus_scan: what ``bus-scan-check --save`` wrote for this project.
+
+    Raises:
+        BuildPlanRefused: for what :func:`checked_flash_command` refuses in the other
+            inputs and in the build, for a manifest :func:`build_project` would
+            refuse, and for a scan's result :func:`.bus_scan_result.check_passed`
+            refuses.
+        OSError: when a file cannot be read.
+    """
+    try:
+        document = json.loads(manifest)
+    except (ValueError, RecursionError):
+        document = None
+    if not isinstance(document, dict):
+        raise BuildPlanRefused("manifest", "is not a JSON object")
+    firmware, project_id = document.get("firmware"), document.get("id")
+    arguments = flash_command(board_id, port, binary_path, work_folder, project_id)
+    plan = plan_build(firmware, board_id, work_folder, project_id)
+    _check_supported(plan)
+    sketch = _project_sketch(firmware)
+    check_passed(bus_scan, plan.project_id, manifest)
+    return arguments, _check_build(plan, sketch)
 
 
 def _check_program(program: Any) -> str:
@@ -435,17 +480,21 @@ def _upload_paths(plan: BuildPlan) -> Tuple[str, ...]:
 def _recorded(record: Mapping[str, Any], key: str) -> Dict[str, FileHash]:
     """The files a record lists, by path. A list that cannot be read has none."""
     try:
-        files = [FileHash(str(one["path"]), one["size"], one["sha256"]) for one in record[key]]
+        files = [FileHash(one["path"], one["size"], one["sha256"]) for one in record[key]]
     except (KeyError, TypeError):
-        files = []
+        return {}
+    if not all(isinstance(entry.path, str) for entry in files):
+        return {}
     return {entry.path: entry for entry in files}
 
 
-def _check_build(plan: BuildPlan, program: str) -> FileHash:
-    """The last build's program, when every file is what the record says it was.
+def _check_build(plan: BuildPlan, sketch: Path) -> Dict[str, str]:
+    """A build record's reference to the program the last build made from ``sketch``.
 
-    No path comes from the record. It only says what each file should be.
+    Every file must be what the record says it was. No path comes from the record.
+    It only says what each file should be.
     """
+    program = sketch.name + _BINARY_SUFFIX
     project = os.path.dirname(plan.config_path)
     lock = os.path.join(project, _LOCK_NAME)
     record_path = os.path.join(project, RECORD_NAME)
@@ -463,8 +512,15 @@ def _check_build(plan: BuildPlan, program: str) -> FileHash:
         raise refusal(f"{record_path} is missing, so nothing says what was built")
     except (ValueError, RecursionError):
         record = None
+    unreadable = refusal(f"{record_path} is not a build record this version can read")
     if not isinstance(record, dict) or record.get("format") != RECORD_FORMAT:
-        raise refusal(f"{record_path} is not a build record this version can read")
+        raise unreadable
+    built_from, noted, recorded = (
+        _recorded(record, key) for key in ("source_files", "upload_files", "output_files")
+    )
+    # A finished build leaves none of these lists empty.
+    if not (built_from and noted and recorded):
+        raise unreadable
     core = plan.pins[0]
     # The record has the folder as it was typed, and Windows takes it in either case.
     built = {**record, "output_folder": str(record.get("output_folder")).lower()}
@@ -478,8 +534,14 @@ def _check_build(plan: BuildPlan, program: str) -> FileHash:
             raise refusal(
                 f"{record_path} is about another build: its {key} is {_shown(record.get(key))}"
             )
-
-    noted = _recorded(record, "upload_files")
+    if built_from != {file.path: file for file in _files(str(sketch))}:
+        # The next build is refused as well while the older copy is there.
+        source = os.path.join(plan.source_folder, sketch.name)
+        raise BuildPlanRefused(
+            "build_record",
+            f"this package's {sketch.name} has changed since the build. Build again once "
+            f"{source} is moved away",
+        )
 
     def unchanged(path: str, field: str, remedy: str) -> FileHash:
         if not os.path.isfile(path):
@@ -495,7 +557,6 @@ def _check_build(plan: BuildPlan, program: str) -> FileHash:
     sent = [unchanged(path, "installed", "Install the core again") for path in core_paths]
     _refuse_overrides(plan)
 
-    recorded = _recorded(record, "output_files")
     expected = dict(recorded)
     # A finished upload leaves a copy of each file it sent, for the next to compare with.
     for entry in (*recorded.values(), *sent):
@@ -516,7 +577,7 @@ def _check_build(plan: BuildPlan, program: str) -> FileHash:
     for parent, folders, names in os.walk(plan.output_folder):
         if not folders and not names:
             raise refusal(f"{parent} is not from the build")
-    return found[program]
+    return {"kind": "firmware", "id": program, "sha256": found[program].sha256}
 
 
 def _locked(lock: str) -> BuildPlanRefused:

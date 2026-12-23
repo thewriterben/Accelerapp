@@ -7,13 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Upload call of a project
+
+- `accelerapp flash-command --manifest MANIFEST --bus-scan FILE`: checks the project's
+  last `firmware-build` and prints its upload call, as `--project-id bus-scan` does
+  for the bus scan. It runs no upload. `FILE` is what `accelerapp bus-scan-check
+  --save` wrote. It is refused when it is about another project, when it was judged
+  with another version of the manifest, and when the scan did not pass.
+- `accelerapp.firmware.build_run.checked_project_flash_command`: the function behind
+  it.
+- `accelerapp flash-command`: refuses a build of a sketch that this package has
+  changed since, and names the folder to move away before the next build. That goes
+  for the bus scan's sketch too.
+
 ### Added - Firmware build of a project
 
 - `accelerapp firmware-build MANIFEST`: compiles the sketch that a manifest's firmware
   block names, when this package carries it, and saves the same kind of record as
   `bus-scan-build`. `env_monitor_modules` is the only one so far. It refuses a
   `source`, a secret, a library, and any core or board id but those of the bus scan.
-  It flashes nothing, and `flash-command` still answers only for `bus-scan`.
+  It flashes nothing.
 - `accelerapp.firmware.build_run.build_project`: the function behind it.
   `docs/FIRMWARE_BUILD_PLAN.md` has the rest.
 
@@ -47,9 +60,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `accelerapp flash-command`: prints the upload call only when the output folder,
   the configuration file and the two files sent from the core are as
   `bus-scan-build` left them. Copies that an upload leaves in the output folder are
-  accepted. It refuses without a finished build, for another board's build, and for
-  any project but `bus-scan`. After the call it prints a reference to the program,
-  with its SHA-256, in the form Oh-Ben-Claw's build record takes.
+  accepted. It refuses without a finished build, and for another board's build. After
+  the call it prints a reference to the program, with its SHA-256, in the form
+  Oh-Ben-Claw's build record takes.
 - `accelerapp bus-scan-build` and `accelerapp flash-command` refuse anything in
   `user` (the build did so before), anything beside the folder of the core's version,
   and a `platform.txt` in the core's `packages`. `arduino-cli` can take files from

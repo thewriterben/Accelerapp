@@ -23,6 +23,7 @@ from .firmware.build_run import (
     build_bus_scan,
     build_project,
     checked_flash_command,
+    checked_project_flash_command,
 )
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
 from .firmware.bus_scan_result import ResultNotSaved, check_new_file, result_bytes, save_result
@@ -335,19 +336,41 @@ def bus_scan_build(board_id, work_folder, arduino_cli):
 @click.option("--port", required=True, help="Serial port, COM followed by a number")
 @click.option("--binary-path", required=True, help="The plan's output_folder")
 @click.option("--work-folder", required=True, help="The work folder the plan was made for")
-@click.option("--project-id", required=True, help="The plan's project_id: bus-scan, so far")
-def flash_command_lines(board_id, port, binary_path, work_folder, project_id):
+@click.option("--project-id", help="bus-scan: the call for the bus scan test sketch")
+@click.option(
+    "--manifest",
+    type=click.Path(exists=True, dir_okay=False),
+    help="The call for a project's sketch: the project's manifest (OpenBuildCore schema "
+    "version 1). Needs --bus-scan",
+)
+@click.option(
+    "--bus-scan",
+    type=click.Path(exists=True, dir_okay=False),
+    help="The file bus-scan-check --save made when the project's bus scan passed",
+)
+def flash_command_lines(board_id, port, binary_path, work_folder, project_id, manifest, bus_scan):
     """
     Print the upload command for the last build, one quoted argument per line.
 
+    Give --project-id bus-scan, or --manifest and --bus-scan. The project's
+    scan must have passed, judged with the manifest as it is now.
+
     The last line is a build record's reference to the program. Prints neither
-    when a file is missing, was changed or was added since bus-scan-build, or
-    when there is no build. Runs nothing.
+    when a file is missing, was changed or was added since the build, when this
+    package's sketch was changed since, or when there is no build. Runs nothing.
     """
-    try:
-        arguments, reference = checked_flash_command(
-            board_id, port, binary_path, work_folder, project_id
+    if (project_id is None) == (manifest is None) or (manifest is None) != (bus_scan is None):
+        raise click.UsageError(
+            "Give --project-id bus-scan, or both --manifest and --bus-scan. "
+            "bus-scan-check --save makes the file for --bus-scan."
         )
+    target = (board_id, port, binary_path, work_folder)
+    try:
+        if manifest is None:
+            arguments, reference = checked_flash_command(*target, project_id)
+        else:
+            files = [Path(path).read_bytes() for path in (manifest, bus_scan)]
+            arguments, reference = checked_project_flash_command(*files, *target)
         lines = display_lines(arguments)
     except BuildPlanRefused as refused:
         raise click.ClickException(f"refused: {refused}")
