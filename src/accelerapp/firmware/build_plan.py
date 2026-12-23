@@ -594,9 +594,9 @@ def flash_command(
 ) -> List[str]:
     """The upload call, as a list of arguments to show. It is never run here.
 
-    This checks text and reads no file. :func:`.build_run.checked_flash_command`
-    gives the same call after comparing what is in the folder with the build's
-    record.
+    This checks text and reads no file. :func:`.build_run.checked_flash_command` and
+    :func:`.build_run.checked_project_flash_command` give the same call after
+    comparing what is in the folder with the build's record.
 
     ``binary_path`` must be the output folder a plan for this work folder and
     project names (:attr:`BuildPlan.output_folder`), character for character.

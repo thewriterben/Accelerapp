@@ -52,7 +52,7 @@ accelerapp bus-scan-check CAPTURE --manifest MANIFEST --preview PREVIEW [--json]
 |---|---|
 | `CAPTURE` | The saved serial output |
 | `--manifest` | The project's manifest in OpenBuildCore, `data/projects/<id>.json`. It says which nets the socket's pins are on and which parts are optional |
-| `--preview` | What `python scripts/plan_build.py <id> --json` printed in OpenBuildCore for the same project. Its `i2c` block has each part's addresses, from OpenPartsCore's records |
+| `--preview` | What `python scripts/plan_build.py <id> --as-of YYYY-MM-DD --max-age-days N --json` printed in OpenBuildCore for the same project. Its `i2c` block has each part's addresses, from OpenPartsCore's records |
 
 | Exit code | Meaning |
 |---|---|
@@ -80,6 +80,11 @@ as its id, and the file's SHA-256. With `--json` it is under the key `reference`
 A reference in Oh-Ben-Claw's build record has that form; which ids the record
 refuses is below. Nothing puts the reference in a record by itself, and the
 record does not look for the file, so keep the file.
+
+`accelerapp flash-command` asks for this file before it prints the upload call for
+the project's own sketch. It takes only a result that passed, and only with the
+manifest it was judged with, byte for byte (`FIRMWARE_BUILD_PLAN.md`, "The upload
+call").
 
 When the capture is a log that Oh-Ben-Claw's `serial_monitor` kept, the SHA-256
 under `judged.capture` is the one that tool gave, unless the log was changed.

@@ -16,8 +16,14 @@ from click.testing import CliRunner
 from accelerapp import __version__
 from accelerapp.cli import main
 from accelerapp.firmware import bus_scan_result
+from accelerapp.firmware.build_plan import BuildPlanRefused
 from accelerapp.firmware.bus_scan import MAX_CAPTURE
-from accelerapp.firmware.bus_scan_result import ResultNotSaved, check_new_file, save_result
+from accelerapp.firmware.bus_scan_result import (
+    ResultNotSaved,
+    check_new_file,
+    check_passed,
+    save_result,
+)
 
 from .test_firmware_bus_scan import DISPLAY, FIXTURES, SENSOR, scan
 
@@ -357,3 +363,81 @@ class TestWhereItGoes:
         assert set(reference) == {"kind", "id", "sha256"}
         assert reference["kind"] == "test_result"
         assert RECORD_SHA256.fullmatch(reference["sha256"])
+
+
+class TestCheckPassed:
+    """What the upload call for a project asks of a file ``bus-scan-check --save`` made."""
+
+    MANIFEST = (FIXTURES / "manifest.json").read_bytes()
+    PROJECT = "env-monitor-modules"
+
+    def kept(self, folder, capture=GOOD):
+        saved = folder / "scan.json"
+        run(folder, capture, saved)
+        return saved.read_bytes()
+
+    def refused(self, data, project_id=PROJECT, manifest=MANIFEST):
+        with pytest.raises(BuildPlanRefused) as caught:
+            check_passed(data, project_id, manifest)
+        assert caught.value.field == "bus_scan"
+        return caught.value.reason
+
+    def test_a_scan_that_passed(self, tmp_path):
+        assert check_passed(self.kept(tmp_path), self.PROJECT, self.MANIFEST) is None
+
+    def test_a_scan_that_did_not(self, tmp_path):
+        data = self.kept(tmp_path, scan(DISPLAY).encode())
+        assert self.refused(data) == "says that the scan did not pass"
+
+    @pytest.mark.parametrize("passed", [False, None, 1, "true", [True]])
+    def test_only_true_is_a_pass(self, tmp_path, passed):
+        document = json.loads(self.kept(tmp_path))
+        document["result"]["passed"] = passed
+        assert self.refused(json.dumps(document).encode()) == "says that the scan did not pass"
+
+    def test_a_later_version_of_the_format(self, tmp_path):
+        """All that this version looks for is there, but it may mean something else."""
+        data = self.kept(tmp_path).replace(b"bus-scan-result/1", b"bus-scan-result/2")
+        assert self.refused(data) == "is not a bus scan result this version can read"
+
+    def test_another_project(self, tmp_path):
+        reason = self.refused(self.kept(tmp_path), project_id="another-project")
+        assert reason == f"is about another project: {self.PROJECT!r}"
+
+    def test_another_version_of_the_manifest(self, tmp_path):
+        """One more byte is enough, whatever it means to JSON."""
+        reason = self.refused(self.kept(tmp_path), manifest=self.MANIFEST + b"\n")
+        assert reason == (
+            "was judged with another version of the manifest. Judge the capture again, or "
+            "scan again if the wiring has changed"
+        )
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            b"",
+            b"{",
+            b"\xff",
+            b"7",
+            b"null",
+            b'"text"',
+            b"[]",
+            b"{}",
+            pytest.param(b"[" * 100_000, id="deep"),
+        ],
+    )
+    def test_not_a_kept_result(self, data):
+        assert self.refused(data) == "is not a bus scan result this version can read"
+
+    @pytest.mark.parametrize("value", [None, 7, "text", [], {}])
+    @pytest.mark.parametrize("key", ["format", "judged", "result"])
+    def test_a_part_of_it_that_cannot_be_read(self, tmp_path, key, value):
+        document = json.loads(self.kept(tmp_path))
+        document[key] = value
+        assert self.refused(json.dumps(document).encode()).startswith("is not a bus scan result")
+        del document[key]
+        assert self.refused(json.dumps(document).encode()).startswith("is not a bus scan result")
+
+    def test_another_format(self, tmp_path):
+        data = self.kept(tmp_path).replace(b"accelerapp-bus-scan-result/1", b"another/1")
+        assert self.refused(data) == "is not a bus scan result this version can read"

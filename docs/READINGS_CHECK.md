@@ -18,11 +18,10 @@ The sketch is
 board, the Adafruit QT Py ESP32-S3, with the breakout on its plug-in socket. It does
 not use the project's optional display.
 
-`accelerapp firmware-build` compiles it from a manifest with a firmware block, and
-flashes nothing (`FIRMWARE_BUILD_PLAN.md`, "Running a build"). The project's manifest
-in OpenBuildCore has no such block yet. The sketch was compiled on 2026-12-22 from a
-copy of that manifest with this block added, by `arduino-cli` 1.4.1 with the core
-4.0.0:
+`accelerapp firmware-build` compiles it from the project's manifest in OpenBuildCore,
+and flashes nothing (`FIRMWARE_BUILD_PLAN.md`, "Running a build"). The manifest has
+had this firmware block since `902f83d3`. The sketch was compiled with it on
+2026-12-22, by `arduino-cli` 1.4.1 with the core 4.0.0:
 
 ```json
 "firmware": {
@@ -210,16 +209,16 @@ has run the sketch.
 
 ## What a first run still needs
 
-1. A firmware block in the project's manifest.
-2. A way to put the program on the board. Nothing here flashes one, and
-   `accelerapp flash-command` prints the upload call only for the bus scan.
-3. Which board definition to use. The board's OpenPartsCore record does not say which
+1. A way to put the program on the board. Nothing here flashes one;
+   `accelerapp flash-command` prints the upload call once the project's bus scan has
+   passed.
+2. Which board definition to use. The board's OpenPartsCore record does not say which
    of the core's two matches. The sketch compiles for either.
-4. The board and its sensor. Also run it with the sensor unplugged, to see the check
+3. The board and its sensor. Also run it with the sensor unplugged, to see the check
    fail. Then unplug the sensor while the sketch runs and plug it in again, to see
    that readings come back.
-5. One reading compared with a second instrument.
-6. A way to capture a whole day. One reading of a serial port by Oh-Ben-Claw's
+4. One reading compared with a second instrument.
+5. A way to capture a whole day. One reading of a serial port by Oh-Ben-Claw's
    `serial_monitor` lasts at most 60 seconds.
 
 ## Sources

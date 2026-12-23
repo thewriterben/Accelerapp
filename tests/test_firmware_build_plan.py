@@ -1163,12 +1163,12 @@ class TestCommands:
             arguments.append(name + "=" + value)
         return CliRunner().invoke(main, arguments)
 
-    def test_only_the_bus_scan_is_given_an_upload_call(self):
+    def test_a_projects_id_alone_is_not_given_an_upload_call(self):
         result = self.flash()
         assert result.exit_code != 0
         assert result.output == (
-            "Error: refused: project_id: an upload call is given only for 'bus-scan' so far, "
-            "not for 'example-project'\n"
+            "Error: refused: project_id: 'example-project' is not 'bus-scan'. The call for a "
+            "project's sketch needs the project's manifest and the kept result of its bus scan\n"
         )
 
     def test_a_device_string_holding_a_command_is_refused(self):

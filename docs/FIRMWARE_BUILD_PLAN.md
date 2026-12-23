@@ -29,11 +29,12 @@ source (see "Sources").
 | `display_lines(arguments)` | The same list, one argument per line, each in single quotes |
 | `build_bus_scan(board_id, work_folder, program)` | A `BuildRecord`: what was run, with what, and the size and SHA-256 of every file it made. In `build_run` |
 | `build_project(firmware, board_id, work_folder, project_id, program)` | The same, for a project whose manifest names a sketch this package carries (decision 15). In `build_run`. This and `build_bus_scan` are the only calls here that start a program |
-| `checked_flash_command(board_id, port, binary_path, work_folder, project_id)` | What `flash_command` returns, and a reference to the program for Oh-Ben-Claw's build record. It refuses when the files are not the ones `build_bus_scan` recorded (see "The upload call"). In `build_run` |
+| `checked_flash_command(board_id, port, binary_path, work_folder, project_id)` | For the bus scan test sketch: what `flash_command` returns, and a reference to the program for Oh-Ben-Claw's build record. It refuses when the files are not the ones `build_bus_scan` recorded (see "The upload call"). In `build_run` |
+| `checked_project_flash_command(manifest, bus_scan, board_id, port, binary_path, work_folder)` | The same for the sketch `build_project` built, from the bytes of the project's manifest and of the file that `bus-scan-check --save` wrote. It also refuses without a passed bus scan (decision 20). In `build_run` |
 
 `firmware-plan` and `bus-scan-plan` print a plan as JSON. `firmware-build` and
 `bus-scan-build` run a build and print its record as JSON. `flash-command` compares
-the files with the record of a bus scan build and prints the upload call:
+the files with the record of the last build and prints the upload call:
 
 ```
 accelerapp firmware-plan MANIFEST --parts FOLDER --work-folder FOLDER
@@ -42,7 +43,8 @@ accelerapp firmware-plan MANIFEST --board-id ID --work-folder FOLDER
 accelerapp firmware-build MANIFEST --parts FOLDER --board-id ID --work-folder FOLDER --arduino-cli PATH
 accelerapp bus-scan-plan --board-id ID --work-folder FOLDER
 accelerapp bus-scan-build --board-id ID --work-folder FOLDER --arduino-cli PATH
-accelerapp flash-command --board-id ID --port COMn --binary-path FOLDER --work-folder FOLDER --project-id ID
+accelerapp flash-command --board-id ID --port COMn --binary-path FOLDER --work-folder FOLDER --project-id bus-scan
+accelerapp flash-command --board-id ID --port COMn --binary-path FOLDER --work-folder FOLDER --manifest MANIFEST --bus-scan FILE
 ```
 
 `--parts` is an OpenPartsCore folder. With it, the command looks the board id up
@@ -55,10 +57,10 @@ Both use the manifest's `firmware` block and its `id`, and with
 `--parts` its bill of materials (`bom`) too. The manifest's `name` is display
 text and is not used.
 
-No project manifest in OpenBuildCore has a firmware block, as read on 2026-12-21
-(eleven files): `firmware` is `null` in three, `data/projects/env-monitor-modules.json`
-among them, and the other eight leave it out. For all of them the answer is a
-refusal: "the manifest has no firmware block".
+Of the eleven project manifests in OpenBuildCore, as read on 2026-12-22, one has a
+firmware block: `data/projects/env-monitor-modules.json`. In two `firmware` is
+`null`, and the other eight leave it out. For those ten the answer is a refusal:
+"the manifest has no firmware block".
 
 ## Where things go
 
@@ -105,7 +107,8 @@ Each refusal is a `BuildPlanRefused` whose `field` names the input.
 
 A version that is missing, `null`, `latest`, a range or one number is "not pinned".
 
-These are the plan's rules. `build_project` refuses more (decision 15).
+These are the plan's rules. `build_project` refuses more (decision 15), and so does
+`flash-command` (see "The upload call").
 
 After those checks every finished command passes one more: each argument holds
 only letters, digits, colon, backslash, dot, underscore and hyphen, and an
@@ -300,6 +303,19 @@ Decisions 1 to 14 and 19 are the planner's. 15 to 18 are `build_run`'s.
     it, needs no new install: move that folder. The program has the full paths of
     some of the core's files in it, so a build after the move is another program.
 
+20. **A project's upload call needs a passed bus scan** (Benji's choice,
+    2026-12-22). Row A7 of the studio plan asks for a bus scan that finds the
+    expected address before the project's firmware is flashed. The kept result has
+    the SHA-256 of the manifest it was judged with, and it counts only for that
+    manifest, byte for byte. A change since then may be one of the wiring, and the
+    command does not look at what changed.
+
+21. **After a change to the sketch, the last build gets no upload call** (Benji's
+    choice for a project's sketch, 2026-12-22; the bus scan's is checked in the same
+    way). The build record has the SHA-256 of each source file, and those must be
+    the files this package's sketch has now. Otherwise the call could put a program
+    on the board that this repository's commit does not describe.
+
 ## What has been tried
 
 On 2026-12-21, on this project's Windows PC, for the bus scan sketch and the two
@@ -392,16 +408,36 @@ been moved to `core\esp32-esp32-4.0.0` by a rename, with nothing downloaded:
 - `flash-command` printed the call for the bus scan. It refused
   `env-monitor-modules`, and a record from before the move.
 
+Later that day, with the manifest OpenBuildCore then had. No board has run the bus
+scan, so its results were judged from captures written by hand. No upload was run and
+no serial port was opened. For each of the two board ids:
+
+- `flash-command` printed the call after a build of each sketch.
+- It gave no call for the project without `--bus-scan`, nor with any of these: the
+  result of a failed scan; the manifest with a byte added after the scan was judged;
+  the manifest with another id; and the preview in place of the result. It printed
+  the call once the same capture was judged again with the longer manifest.
+- It refused both calls for the other board id, and from a copy of this package with
+  one more line in each sketch.
+- None of these calls changed a file or folder in the two project folders, compared by
+  path, size and time.
+- The next build from that copy of the package was refused too.
+
+For one board, the folder that the reason names was then moved away. The changed copy
+of the package built its own sketch and got the call for it, and this package was
+refused.
+
 ## What a real build still needs
 
 This is for a project's own firmware. The bus scan sketch needs only
 `arduino-cli` (item 2) and, from item 3, the core with its index and tools: it
 has no manifest and no library, its two board ids are in `BUS_SCAN.md`, and its
-source is in this repository. `env-monitor-modules` needs the same, and item 1.
-Nothing here installs a core yet: see "For the slice that installs".
+source is in this repository. `env-monitor-modules` needs the same, its manifest
+(item 1) and one of its board's two ids (item 4). Nothing here installs a core yet:
+see "For the slice that installs".
 
-1. **A manifest with a firmware block.** None in OpenBuildCore has one.
-   `READINGS_CHECK.md` has the block that `env-monitor-modules` was built with.
+1. **A manifest with a firmware block.** Of the eleven in OpenBuildCore, only
+   `env-monitor-modules` has one.
 2. **`arduino-cli` itself** (decision 5). Version 1.4.1 is on this PC only
    inside Arduino IDE 2.3.8, on drive C, and that copy is what the trial ran. A
    pinned copy on drive A would be a
@@ -488,18 +524,22 @@ the longest path in the ESP32 core 4.0.0 has exactly 259.
 
 ## The upload call
 
-`flash-command` prints the upload call for the last `bus-scan-build`, one quoted
-argument per line. It starts no program and writes nothing. It refuses, in this
-order:
+`flash-command` prints the upload call for a finished build, one quoted argument per
+line. With `--project-id bus-scan` that is the last `bus-scan-build`. With
+`--manifest` and `--bus-scan` it is the project's last `firmware-build`. None of the
+three, only one of the last two, or `--project-id` with either of them is a usage
+error. The command starts no program and writes nothing. It refuses, in this order:
 
-1. An input that fails its check (see "What is refused"), and any project but
-   `bus-scan`.
+1. An input that fails its check (see "What is refused"), and any `--project-id` but
+   `bus-scan`. With `--manifest`, also what decision 15 lists, and then a bus scan
+   that does not count (below).
 2. A link, as a build does (step 3 above), and a `building` folder.
 3. No record; one in a format it does not know, which includes any made before
-   projects shared the core's folder (decision 19); and one about another board,
-   project, core version or output folder. The folder may be typed in other upper
-   and lower case than at the build. The two boards share `out`, and their
-   programs have the same name.
+   projects shared the core's folder (decision 19); one with a list of files that is
+   empty or that it cannot read; one about another board, project, core version or
+   output folder; and one with other source files than this package's sketch has now
+   (decision 21). The folder may be typed in other upper and lower case than at the
+   build. The two boards share `out`, and their programs have the same name.
 4. A configuration file that is missing or is not the one the build wrote.
    `arduino-cli` 1.4.1 reads a missing one as an empty one, and then uses its own
    folders, which are on drive C.
@@ -516,11 +556,22 @@ order:
    there that is not from the build, an empty folder included. `arduino-cli` reads
    the names of folders too when it looks for the program.
 
-Items 3, 4 and 6 have the field `build_record` and say to build again. Item 5 has
+Items 3, 4 and 6 have the field `build_record` and say to build again. When the
+sketch has changed, the reason also names the folder in `source` to move away first:
+the next build is refused while the older copy is there (step 7 above). Item 5 has
 the field `installed`. For a file that is missing or changed it says to install the
 core again, because a new build would note the changed file as the right one. For
 something that should not be there it says to move it away. Nothing here installs a
 core; "What has been tried" says how it was done.
+
+**A project's call needs its bus scan** (decision 20). `--bus-scan` takes the file
+that `bus-scan-check --save` wrote (`BUS_SCAN.md`, "Keeping the result"). It is
+refused, with the field `bus_scan`, when it is not a result this version can read,
+when it is about another project, when it was judged with another manifest than the
+one given, and when the scan did not pass. After a change to the manifest that leaves
+the wiring as it was, the same capture can be judged again, without a new scan. After
+a change to the wiring, scan again: the command cannot tell that a capture is older
+than the change.
 
 **What an upload leaves in `out` is accepted.** After an upload that worked, the
 core's `tools\flasher.py` copies each file it sent there, as `<name>_flashed.bin`.
@@ -546,6 +597,13 @@ What to know before running the call:
 - **The check is of that moment.** Nothing keeps the files as they are until the
   upload. The record is not signed: the check finds a mistake, not a person who
   changed the record as well.
+- **A passed scan does not say which board was scanned.** The kept result has no
+  serial number of a board, and not the board id its program was built for. It is
+  not signed either, and the hashes it has of the capture and the preview are
+  compared with nothing.
+- **A project whose bus scan cannot pass gets no call**: one where every part on the
+  bus is optional, for example (`BUS_SCAN.md`, "Outcomes"). `env-monitor-modules`
+  has a part that must answer.
 - **The rest of the core is not checked**, nor are the tools installed with it. Its
   `platform.txt` and `boards.txt` say what is sent and which program sends it.
 - **Set the plan's environment first** (decision 12), and use the `arduino-cli` that
@@ -587,7 +645,8 @@ What to know before running the call:
 - Oh-Ben-Claw `docs/BUILD-RECORD.md`, at `12b5c30d`.
 - OpenBuildCore `schema/project.v1.schema.json` and `data/projects/*.json`, at
   its main on 2026-12-16, and again on 2026-12-21 (`ddf32fb3`). At the same
-  commit, `scripts/validate.py`, read on 2026-12-22.
+  commit, `scripts/validate.py`, read on 2026-12-22. The manifests once more on
+  2026-12-22 (`902f83d3`).
 - OpenPartsCore `schema/part.schema.json`, `data/boards/*.json` and ADR-0011 in
   its `DECISIONS.md`, at its main on 2026-12-21 (`46ad237e`).
 - OBC Master `docs/electronics-design-studio/PLAN.md`, section 13, row A7,

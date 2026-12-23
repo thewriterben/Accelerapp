@@ -5,7 +5,8 @@ A build record holds no test result, only a reference to one: a kind, an id and 
 SHA-256 (Oh-Ben-Claw, ``crates/obc-build-record``, ``schema.rs``: ``Ref``). This
 module writes the file and gives the reference to it: the kind ``test_result``,
 the file's name, and the SHA-256 of its bytes. ``docs/BUS_SCAN.md``, "Keeping the
-result", says what the file holds.
+result", says what the file holds. :func:`check_passed` reads one again, for a
+project's upload call.
 
 ``bus-scan-check --save`` puts no time in the file and names the three files
 without their folders, so the same three files under the same names, judged by
@@ -23,7 +24,7 @@ import os
 import re
 from typing import Any, Dict, Tuple
 
-from .build_plan import _DEVICE_NAMES
+from .build_plan import _DEVICE_NAMES, BuildPlanRefused, _shown
 from .bus_scan import BusScanResult
 
 #: Changes when a key is added, removed or given another meaning.
@@ -135,6 +136,42 @@ def save_result(path: str, data: bytes) -> Dict[str, str]:
         if not whole:
             _remove(path)
     return {"kind": "test_result", "id": name, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+def check_passed(data: bytes, project_id: str, manifest: bytes) -> None:
+    """Refuse a kept result unless it says that this project's bus scan passed.
+
+    Args:
+        data: the bytes of the file.
+        project_id: the manifest's ``id``.
+        manifest: the bytes of the project's manifest as it is now.
+
+    Raises:
+        BuildPlanRefused: when ``data`` is not a result in :data:`FORMAT`, is about
+            another project, was judged with other bytes of the manifest, or says
+            that the scan did not pass.
+    """
+    try:
+        document = json.loads(data)
+        kept, result = document["format"], document["result"]
+        about, passed = result["project_id"], result["passed"]
+        judged = document["judged"]["manifest"]["sha256"]
+    except (ValueError, RecursionError, KeyError, TypeError):
+        kept = about = passed = judged = None
+    if kept != FORMAT:
+        reason = "is not a bus scan result this version can read"
+    elif about != project_id:
+        reason = f"is about another project: {_shown(about)}"
+    elif judged != hashlib.sha256(manifest).hexdigest():
+        reason = (
+            "was judged with another version of the manifest. Judge the capture again, or "
+            "scan again if the wiring has changed"
+        )
+    elif passed is not True:
+        reason = "says that the scan did not pass"
+    else:
+        return
+    raise BuildPlanRefused("bus_scan", reason)
 
 
 def _remove(path: str) -> None:
