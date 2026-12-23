@@ -5,8 +5,8 @@ Firmware build: run one planned ``arduino-cli`` compile and record what it made.
 follows such a plan: it checks, compiles and hashes. It never installs a core,
 never flashes a board, and blocks ``arduino-cli``'s own downloads.
 
-:func:`build_bus_scan` builds the bus scan test sketch, and :func:`build_project` a
-project's own. Both sketches are in this package. :func:`checked_flash_command` and
+:func:`build_bus_scan` builds a board's bus scan test sketch, and :func:`build_project`
+a project's own. All of them are in this package. :func:`checked_flash_command` and
 :func:`checked_project_flash_command` give the upload call for each, once its files
 match its record. A project's bus scan must have passed as well.
 ``docs/FIRMWARE_BUILD_PLAN.md``, "Running a build" and "The upload call", says what
@@ -28,10 +28,9 @@ from typing import Any, Dict, Iterator, List, Mapping, Sequence, Tuple
 import yaml
 
 from .build_plan import (
-    BUS_SCAN_BOARD_IDS,
     BUS_SCAN_CORE,
     BUS_SCAN_PROJECT_ID,
-    BUS_SCAN_SKETCH,
+    BUS_SCAN_SKETCHES,
     PROGRAM,
     BuildPlan,
     BuildPlanRefused,
@@ -60,7 +59,23 @@ LOG_NAME = "compile.log"
 _LOCK_NAME = "building"
 #: ``arduino-cli`` calls the program by the sketch's name and this.
 _BINARY_SUFFIX = ".ino.bin"
-_BUS_SCAN_FOLDER = Path(__file__).parent / "test_sketches" / BUS_SCAN_SKETCH
+_TEST_SKETCHES = Path(__file__).parent / "test_sketches"
+#: The files of the ESP32 core 4.0.0 that an upload sends for each board id, by their
+#: path in the core's folder. ``arduino-cli board details --show-properties=expanded``
+#: prints what is sent, as ``tools.esptool_py.upload.pattern_args``: each address in it
+#: has a file after it. The other three are the build's own. ``tinyuf2.bin`` comes from
+#: the partition option a board has when none is given, so a board can be without it.
+_CORE_FILES_SENT = {
+    "esp32:esp32:adafruit_qtpy_esp32s3_nopsram": (
+        "tools/partitions/boot_app0.bin",
+        "variants/adafruit_qtpy_esp32s3_nopsram/tinyuf2.bin",
+    ),
+    "esp32:esp32:adafruit_qtpy_esp32s3_n4r2": (
+        "tools/partitions/boot_app0.bin",
+        "variants/adafruit_qtpy_esp32s3_n4r2/tinyuf2.bin",
+    ),
+    "esp32:esp32:XIAO_ESP32S3_Plus": ("tools/partitions/boot_app0.bin",),
+}
 #: ``IO_REPARSE_TAG_MOUNT_POINT``. Python has the name on Windows only.
 _JUNCTION_TAG = getattr(stat, "IO_REPARSE_TAG_MOUNT_POINT", 0xA0000003)
 
@@ -132,11 +147,11 @@ class BuildRecord:
 
 
 def build_bus_scan(board_id: Any, work_folder: Any, program: Any) -> BuildRecord:
-    """Compile the bus scan test sketch for one board.
+    """Compile a board's bus scan test sketch.
 
     The core must already be installed in the plan's data folder. The project's
-    ``copy``, ``build`` and ``out`` folders are emptied first, so a build for one
-    board replaces the build for the other.
+    ``copy``, ``build`` and ``out`` folders are emptied first, so a build replaces
+    the last one, whichever board that was for.
 
     Args:
         board_id: one of :data:`.build_plan.BUS_SCAN_BOARD_IDS`.
@@ -149,7 +164,8 @@ def build_bus_scan(board_id: Any, work_folder: Any, program: Any) -> BuildRecord
         BuildFailed: when ``arduino-cli`` fails or leaves no program.
         OSError: when a file cannot be read, written or deleted.
     """
-    return _run(plan_bus_scan(board_id, work_folder), _BUS_SCAN_FOLDER, program)
+    plan = plan_bus_scan(board_id, work_folder)
+    return _run(plan, _bus_scan_sketch(plan), program)
 
 
 def build_project(
@@ -173,6 +189,11 @@ def build_project(
     """
     plan = plan_build(firmware, board_id, work_folder, project_id)
     return _run(plan, _project_sketch(firmware), program)
+
+
+def _bus_scan_sketch(plan: BuildPlan) -> Path:
+    """The folder of the test sketch for a board :func:`.build_plan.plan_bus_scan` accepted."""
+    return _TEST_SKETCHES / BUS_SCAN_SKETCHES[plan.board_id]
 
 
 def _project_sketch(firmware: Mapping[str, Any]) -> Path:
@@ -222,7 +243,8 @@ def checked_flash_command(
             f"{project_id!r} is not {BUS_SCAN_PROJECT_ID!r}. The call for a project's sketch "
             "needs the project's manifest and the kept result of its bus scan",
         )
-    return arguments, _check_build(plan_bus_scan(board_id, work_folder), _BUS_SCAN_FOLDER)
+    plan = plan_bus_scan(board_id, work_folder)
+    return arguments, _check_build(plan, _bus_scan_sketch(plan))
 
 
 def checked_project_flash_command(
@@ -392,7 +414,7 @@ def _refuse_overrides(plan: BuildPlan) -> None:
 
 
 def _check_supported(plan: BuildPlan) -> None:
-    """Refuse a plan for anything :func:`_upload_paths` is not right for."""
+    """Refuse a plan for anything :data:`_CORE_FILES_SENT` is not right for."""
     core, *libraries = plan.pins
     if libraries:
         raise BuildPlanRefused("firmware.libraries", "nothing here builds with a library")
@@ -403,10 +425,10 @@ def _check_supported(plan: BuildPlan) -> None:
             f"{known} {BUS_SCAN_CORE.name} {BUS_SCAN_CORE.version}, "
             f"not for {core.name} {core.version}",
         )
-    if plan.board_id not in BUS_SCAN_BOARD_IDS:
+    if plan.board_id not in _CORE_FILES_SENT:
         raise BuildPlanRefused(
             "board_id",
-            f"{known} {' and '.join(BUS_SCAN_BOARD_IDS)}, not for {plan.board_id}",
+            f"{known} {' and '.join(_CORE_FILES_SENT)}, not for {plan.board_id}",
         )
 
 
@@ -460,21 +482,12 @@ def _upload_paths(plan: BuildPlan) -> Tuple[str, ...]:
 
     First the configuration file. ``arduino-cli`` 1.4.1 takes one that is missing
     for an empty one, and then uses its own folders on drive C. The others are
-    the core's, and are sent along with three files of the build.
-
-    The list is the ESP32 core 4.0.0's for :data:`.build_plan.BUS_SCAN_BOARD_IDS`.
-    ``tinyuf2.bin`` comes from the partition option each has when none is given, and
-    other boards send other files. ``arduino-cli board details --show-properties=expanded``
-    prints what is sent, as ``tools.esptool_py.upload.pattern_args``: each address
-    in it has a file after it.
+    the core's (:data:`_CORE_FILES_SENT`), and are sent along with three files of
+    the build.
     """
     core = _core_folder(plan)
-    board = plan.board_id.split(":")[2]
-    return (
-        plan.config_path,
-        os.path.join(core, "tools", "partitions", "boot_app0.bin"),
-        os.path.join(core, "variants", board, "tinyuf2.bin"),
-    )
+    sent = _CORE_FILES_SENT[plan.board_id]
+    return (plan.config_path, *(os.path.join(core, *path.split("/")) for path in sent))
 
 
 def _recorded(record: Mapping[str, Any], key: str) -> Dict[str, FileHash]:

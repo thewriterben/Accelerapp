@@ -1,11 +1,11 @@
 """
-Tests for the bus scan check (``accelerapp.firmware.bus_scan``) and its sketch.
+Tests for the bus scan check (``accelerapp.firmware.bus_scan``) and its sketches.
 
 ``fixtures/bus_scan`` holds the parts the check reads of two real files, both
 taken on 2026-12-21: OpenBuildCore's ``data/projects/env-monitor-modules.json``
 at ``ddf32fb3``, and what its ``plan_build.py --json`` printed for that project
 with OpenPartsCore at ``24e42ace``. The scans are made up: no board has run
-the sketch.
+either sketch.
 """
 
 import ast
@@ -32,12 +32,10 @@ from accelerapp.firmware.bus_scan import (
 FIXTURES = Path(__file__).parent / "fixtures" / "bus_scan"
 MANIFEST = json.loads((FIXTURES / "manifest.json").read_text(encoding="utf-8"))
 PREVIEW = json.loads((FIXTURES / "preview.json").read_text(encoding="utf-8"))
-SKETCH = (
-    Path(bus_scan.__file__).parent
-    / "test_sketches"
-    / "bus_scan_qtpy_esp32s3"
-    / "bus_scan_qtpy_esp32s3.ino"
-)
+#: The test sketches, each in a folder of its own name.
+SKETCHES = Path(bus_scan.__file__).parent / "test_sketches"
+QTPY = "bus_scan_qtpy_esp32s3"
+ROBOT_BOARD = "bus_scan_xiao_robot_board"
 
 SENSOR, SENSOR_OTHER = 0x77, 0x76
 DISPLAY, DISPLAY_OTHER = 0x3D, 0x3C
@@ -288,46 +286,84 @@ class TestRefuses:
         assert "more than once" in refused("capture", scan(SENSOR), manifest=manifest)
 
 
-class TestSketch:
-    """The sketch cannot be compiled here, so its text is held to the grammar."""
+def sketch_text(name):
+    return (SKETCHES / name / f"{name}.ino").read_text(encoding="utf-8")
 
-    text = SKETCH.read_text(encoding="utf-8")
 
-    def printed(self):
-        """Each line the sketch can print, its conversions filled in."""
-        formats = re.findall(r'Serial\.printf\("([^"]*)"', self.text)
-        assert len(formats) == self.text.count("Serial.print") == 5
-        filled = []
-        for line in formats:
-            assert line.endswith("\\n")
-            line = line[:-2].replace("%02X", "3D").replace("%lu", "1").replace("%u", "5")
-            assert "%" not in line
-            filled.append(line)
-        return filled
+def printed(name):
+    """Each line a sketch can print, its conversions filled in."""
+    text = sketch_text(name)
+    formats = re.findall(r'Serial\.printf\("([^"]*)"', text)
+    assert len(formats) == text.count("Serial.print") == 5
+    filled = []
+    for line in formats:
+        assert line.endswith("\\n")
+        line = line[:-2].replace("%02X", "3D").replace("%lu", "1").replace("%u", "5")
+        assert "%" not in line
+        filled.append(line)
+    return filled
 
-    def test_every_line_it_prints_is_in_the_grammar(self):
-        begin, failed, found, error, end = self.printed()
+
+def one_answer(name, address):
+    """What a sketch prints for a scan in which one device answered."""
+    begin, _, found, _, end = printed(name)
+    end = end.replace("found=5 errors=5", "found=1 errors=0")
+    return "\n".join([begin, found.replace("3D", f"{address:02X}"), end]) + "\n"
+
+
+class TestSketches:
+    """The sketches cannot be compiled here, so their text is held to the grammar."""
+
+    def test_these_are_all_there_are(self):
+        assert {path.name for path in SKETCHES.iterdir()} == {QTPY, ROBOT_BOARD}
+
+    @pytest.mark.parametrize("name", [QTPY, ROBOT_BOARD])
+    def test_every_line_it_prints_is_in_the_grammar(self, name):
+        begin, failed, found, error, end = printed(name)
         assert bus_scan._BEGIN.fullmatch(begin)
         assert failed == bus_scan._START_FAILED
         assert bus_scan._FOUND.fullmatch(found)
         assert bus_scan._ERROR.fullmatch(error)
         assert bus_scan._END.fullmatch(end)
 
-    def test_its_lines_make_a_scan_the_check_reads(self):
-        begin, _, found, _, end = self.printed()
-        end = end.replace("found=5 errors=5", "found=1 errors=0")
-        result = check("\n".join([begin, found.replace("3D", "77"), end]) + "\n")
-        assert result.passed
+    @pytest.mark.parametrize("name", [QTPY, ROBOT_BOARD])
+    def test_it_scans_the_range_the_check_accepts(self, name):
+        assert f"FIRST_ADDRESS = 0x{FIRST_ADDRESS:02X};" in sketch_text(name)
+        assert f"LAST_ADDRESS = 0x{LAST_ADDRESS:02X};" in sketch_text(name)
 
-    def test_it_scans_the_range_the_check_accepts(self):
-        assert f"FIRST_ADDRESS = 0x{FIRST_ADDRESS:02X};" in self.text
-        assert f"LAST_ADDRESS = 0x{LAST_ADDRESS:02X};" in self.text
+    @pytest.mark.parametrize("name", [QTPY, ROBOT_BOARD])
+    def test_it_says_no_board_has_run_it(self, name):
+        assert "NOT YET RUN" in sketch_text(name)
 
-    def test_folder_and_file_share_a_name(self):
-        assert SKETCH.stem == SKETCH.parent.name
+    def test_the_qtpys_lines_make_a_scan_the_check_reads(self):
+        assert check(one_answer(QTPY, SENSOR)).passed
 
-    def test_it_says_no_board_has_run_it(self):
-        assert "NOT YET RUN" in self.text
+    def test_the_robot_boards_lines_make_a_scan_of_its_motion_sensor(self):
+        """OpenPartsCore's record of the board gives the sensor D4, D5 and 0x6A."""
+        assert read_scans(one_answer(ROBOT_BOARD, 0x6A)) == (
+            (
+                bus_scan.Scan(
+                    board="xiao-robot-board",
+                    sda="D4",
+                    scl="D5",
+                    number=1,
+                    start_failed=False,
+                    found=(0x6A,),
+                    errors=(),
+                ),
+            ),
+            0,
+        )
+
+    def test_the_robot_boards_sketch_uses_no_pin_but_the_two_it_names(self):
+        """Others go to motor drivers and servo ports. A new call is one to look at."""
+        code = re.sub(r"//.*", "", sketch_text(ROBOT_BOARD))
+        assert "Wire.begin(D4, D5)" in code
+        assert set(re.findall(r"\bD\d+\b", code)) == {"D4", "D5"}
+        assert set(re.findall(r"(\w+)\s*\(", code)) == {
+            *("defined", "static_assert", "setup", "loop", "if", "for"),
+            *("begin", "printf", "delay", "beginTransmission", "endTransmission"),
+        }
 
 
 def test_module_opens_and_starts_nothing():

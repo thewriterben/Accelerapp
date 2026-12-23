@@ -48,6 +48,9 @@ from .test_firmware_bus_scan_result import run as check_scan
 BOARD = BUS_SCAN_BOARD_IDS[0]
 SKETCH = "bus_scan_qtpy_esp32s3"
 PACKAGE_SKETCH = Path(build_run.__file__).parent / "test_sketches" / SKETCH
+#: The module on the XIAO Robot Board, which has a sketch of its own.
+XIAO = "esp32:esp32:XIAO_ESP32S3_Plus"
+SKETCHES = {**dict.fromkeys(BUS_SCAN_BOARD_IDS, SKETCH), XIAO: "bus_scan_xiao_robot_board"}
 #: The bus scan's own folder, the folder its core is installed in, and the files of
 #: the core that an upload sends: all by their path under the work folder.
 PROJECT = "projects/bus-scan"
@@ -56,8 +59,11 @@ CORES = f"{DATA}/packages/esp32/hardware/esp32"
 CORE = f"{CORES}/4.0.0"
 BOOT_APP = f"{CORE}/tools/partitions/boot_app0.bin"
 TINYUF2 = {
-    board: f"{CORE}/variants/{board.split(':')[2]}/tinyuf2.bin" for board in BUS_SCAN_BOARD_IDS
+    board: f"{CORE}/variants/{board.split(':')[2]}/tinyuf2.bin"
+    for board in BUS_SCAN_BOARD_IDS
+    if board != XIAO
 }
+SENT = {**{board: [BOOT_APP, path] for board, path in TINYUF2.items()}, XIAO: [BOOT_APP]}
 #: Things put where ``arduino-cli`` can take files from instead of the core's own.
 OVERRIDES = [
     f"{PROJECT}/user/hardware",
@@ -351,6 +357,21 @@ class TestSecondBuild:
         assert not list(bench.project.rglob("left.txt"))
         assert json.loads(bench.record.read_text())["board_id"] == BUS_SCAN_BOARD_IDS[1]
 
+    def test_a_board_with_another_sketch_and_fewer_files_to_send(self, bench):
+        bench.build()
+        program = f"{SKETCHES[XIAO]}.ino.bin"
+        bench.cli.outputs = {program: b"other"}
+        record = bench.build(XIAO)
+        assert json.loads(bench.record.read_text())["board_id"] == XIAO
+        assert [entry.path for entry in record.source_files] == [f"{SKETCHES[XIAO]}.ino"]
+        assert [entry.path for entry in record.output_files] == [program]
+        assert [entry.path for entry in record.upload_files] == [
+            f"{PROJECT}/arduino-cli.yaml",
+            BOOT_APP,
+        ]
+        assert [path.name for path in (bench.project / "copy").iterdir()] == [SKETCHES[XIAO]]
+        assert [path.name for path in bench.output.iterdir()] == [program]
+
     def test_a_link_left_in_the_last_output_is_refused_and_not_followed(self, bench, tmp_path):
         bench.build()
         kept = tmp_path / "kept"
@@ -622,12 +643,14 @@ def test_the_real_plan_is_checked_before_anything_is_run(tmp_path):
 
 
 def test_the_list_of_sent_files_is_for_this_core_and_these_boards():
-    """``_upload_paths`` is right for these. Read the upload recipe again for any other."""
+    """``_CORE_FILES_SENT`` is right for these. Read the upload recipe for any other."""
     assert (BUS_SCAN_CORE.name, BUS_SCAN_CORE.version) == ("esp32:esp32", "4.0.0")
     assert BUS_SCAN_BOARD_IDS == (
         "esp32:esp32:adafruit_qtpy_esp32s3_nopsram",
         "esp32:esp32:adafruit_qtpy_esp32s3_n4r2",
+        "esp32:esp32:XIAO_ESP32S3_Plus",
     )
+    assert tuple(build_run._CORE_FILES_SENT) == BUS_SCAN_BOARD_IDS
 
 
 class TestUploadCall:
@@ -647,13 +670,15 @@ class TestUploadCall:
 
     @pytest.mark.parametrize("board", BUS_SCAN_BOARD_IDS)
     def test_the_planners_call_and_a_reference_to_the_program(self, bench, board):
+        program = f"{SKETCHES[board]}.ino.bin"
+        bench.cli.outputs = {program: b"program"}
         bench.build(board)
         before, calls = everything(bench.base), len(bench.cli.calls)
         arguments, reference = bench.flash(board)
         assert arguments == flash_command(board, "COM3", OUT, "A:\\w", "bus-scan")
         assert reference == {
             "kind": "firmware",
-            "id": f"{SKETCH}.ino.bin",
+            "id": program,
             "sha256": hashlib.sha256(b"program").hexdigest(),
         }
         assert RECORD_ID.fullmatch(reference["id"])
@@ -711,10 +736,12 @@ class TestUploadCall:
         self.edit_record(bench, output_folder=str(bench.output).swapcase())
         assert bench.flash()
 
-    def test_a_build_for_the_other_board(self, bench):
-        bench.build(BUS_SCAN_BOARD_IDS[1])
-        assert BUS_SCAN_BOARD_IDS[1] in self.refused(bench)
-        assert bench.flash(BUS_SCAN_BOARD_IDS[1])
+    @pytest.mark.parametrize("other", BUS_SCAN_BOARD_IDS[1:])
+    def test_a_build_for_another_board(self, bench, other):
+        bench.cli.outputs = {f"{SKETCHES[other]}.ino.bin": b"program"}
+        bench.build(other)
+        assert other in self.refused(bench)
+        assert bench.flash(other)
 
     @pytest.mark.parametrize("key", ["source_files", "output_files", "upload_files"])
     @pytest.mark.parametrize(
@@ -775,10 +802,12 @@ class TestUploadCall:
         [
             (BOARD, f"{PROJECT}/arduino-cli.yaml", "build_record", "Build again"),
             (BOARD, BOOT_APP, "installed", "Install the core again"),
+            (XIAO, BOOT_APP, "installed", "Install the core again"),
             *((*file, "installed", "Install the core again") for file in TINYUF2.items()),
         ],
     )
     def test_a_file_outside_the_output_folder(self, bench, board, name, field, remedy):
+        bench.cli.outputs = {f"{SKETCHES[board]}.ino.bin": b"program"}
         bench.build(board)
         path = bench.base / name
         path.write_bytes(path.read_bytes()[::-1])
@@ -811,6 +840,14 @@ class TestUploadCall:
         content = (bench.output / copy).read_bytes()
         (bench.output / copy).write_bytes(content[::-1])
         assert f"{copy} is not from the build" in self.refused(bench)
+
+    def test_a_copy_that_only_another_boards_upload_leaves(self, bench):
+        bench.cli.outputs = {f"{SKETCHES[XIAO]}.ino.bin": b"program"}
+        bench.build(XIAO)
+        shutil.copyfile(bench.base / BOOT_APP, bench.output / "boot_app0_flashed.bin")
+        assert bench.flash(XIAO)
+        shutil.copyfile(bench.base / TINYUF2[BOARD], bench.output / "tinyuf2_flashed.bin")
+        assert "tinyuf2_flashed.bin is not from the build" in self.refused(bench, board=XIAO)
 
     @pytest.mark.parametrize(
         "name, of",
@@ -880,7 +917,7 @@ class TestUploadCall:
     def test_a_sketch_that_is_no_longer_what_was_built(self, bench, monkeypatch, change):
         bench.build()
         sketch = package_copy(bench, PACKAGE_SKETCH)
-        monkeypatch.setattr(build_run, "_BUS_SCAN_FOLDER", sketch)
+        monkeypatch.setattr(build_run, "_TEST_SKETCHES", sketch.parent)
         assert bench.flash()
         CHANGES[change](sketch / f"{SKETCH}.ino")
         assert self.refused(bench) == (
@@ -1033,7 +1070,7 @@ class TestProject:
         assert record["output_files"] == [listed(f"{PROJECT_SKETCH}.ino.bin", b"project")]
         assert record["upload_files"] == [
             listed(path, (bench.base / path).read_bytes())
-            for path in (f"{PROJECT_FOLDER}/arduino-cli.yaml", BOOT_APP, TINYUF2[board])
+            for path in (f"{PROJECT_FOLDER}/arduino-cli.yaml", *SENT[board])
         ]
 
     def test_the_compile_call_is_the_plans_with_the_programs_full_path(self, bench):
@@ -1078,6 +1115,7 @@ class TestProject:
             "project_sketches/env_monitor_modules",
             "env_monitor_modules/src",
             "bus_scan_qtpy_esp32s3",
+            "bus_scan_xiao_robot_board",
         ],
     )
     def test_a_sketch_this_package_does_not_carry(self, bench, sketch):

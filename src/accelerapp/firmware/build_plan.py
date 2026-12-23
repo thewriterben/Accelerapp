@@ -14,8 +14,8 @@ Three functions do the work:
   configuration file, the compile call as a list of arguments, the environment
   to run it in, the folders the source goes in, and the core and libraries the
   build needs, each by version.
-* :func:`plan_bus_scan` plans the bus scan test sketch this package carries,
-  which belongs to no project and so has no manifest.
+* :func:`plan_bus_scan` plans the bus scan test sketch this package carries for
+  a board, which belongs to no project and so has no manifest.
 * :func:`flash_command` returns the upload call as a list of arguments, to be
   shown to a person. Nothing here executes it.
 
@@ -145,15 +145,18 @@ class Pin:
     version: str
 
 
-#: The bus scan test sketch (docs/BUS_SCAN.md). The core version is the one it was
-#: compiled with, and the boards are the two it was compiled for.
+#: The bus scan test sketches (docs/BUS_SCAN.md). The core version is the one they
+#: were compiled with.
 BUS_SCAN_PROJECT_ID = "bus-scan"
-BUS_SCAN_SKETCH = "bus_scan_qtpy_esp32s3"
 BUS_SCAN_CORE = Pin("core", "esp32:esp32", "4.0.0")
-BUS_SCAN_BOARD_IDS = (
-    "esp32:esp32:adafruit_qtpy_esp32s3_nopsram",
-    "esp32:esp32:adafruit_qtpy_esp32s3_n4r2",
-)
+#: The sketch for each board id. Each was compiled for the ids it is given here.
+BUS_SCAN_SKETCHES = {
+    "esp32:esp32:adafruit_qtpy_esp32s3_nopsram": "bus_scan_qtpy_esp32s3",
+    "esp32:esp32:adafruit_qtpy_esp32s3_n4r2": "bus_scan_qtpy_esp32s3",
+    # The XIAO Robot Board has no id of its own: this is its soldered-on module's.
+    "esp32:esp32:XIAO_ESP32S3_Plus": "bus_scan_xiao_robot_board",
+}
+BUS_SCAN_BOARD_IDS = tuple(BUS_SCAN_SKETCHES)
 
 
 @dataclass(frozen=True)
@@ -495,17 +498,18 @@ def plan_build(firmware: Any, board_id: Any, work_folder: Any, project_id: Any) 
     if project_id == BUS_SCAN_PROJECT_ID:
         raise BuildPlanRefused(
             "project_id",
-            f"{_shown(project_id)} is kept for the bus scan test sketch, "
+            f"{_shown(project_id)} is kept for the bus scan test sketches, "
             "whose folders this project would share",
         )
     return _plan(firmware, board_id, work_folder, project_id)
 
 
 def plan_bus_scan(board_id: Any, work_folder: Any) -> BuildPlan:
-    """Plan a build of the bus scan test sketch. Nothing is run or written.
+    """Plan a build of a board's bus scan test sketch. Nothing is run or written.
 
-    The sketch is the folder ``test_sketches/bus_scan_qtpy_esp32s3`` beside this
-    module. It goes under the plan's ``source_folder`` with its name unchanged.
+    The sketch is the folder in ``test_sketches`` beside this module that
+    :data:`BUS_SCAN_SKETCHES` names for the board. It goes under the plan's
+    ``source_folder`` with its name unchanged.
 
     Raises:
         BuildPlanRefused: for a board id that is not one of
@@ -515,12 +519,12 @@ def plan_bus_scan(board_id: Any, work_folder: Any) -> BuildPlan:
     if board not in BUS_SCAN_BOARD_IDS:
         raise BuildPlanRefused(
             "board_id",
-            f"{_shown(board)} is not a board the bus scan sketch was compiled for: "
+            f"{_shown(board)} is not a board a bus scan sketch was compiled for: "
             + " or ".join(BUS_SCAN_BOARD_IDS),
         )
     firmware = {
         "framework": "arduino",
-        "sketch": BUS_SCAN_SKETCH,
+        "sketch": BUS_SCAN_SKETCHES[board],
         "core": {"name": BUS_SCAN_CORE.name, "version": BUS_SCAN_CORE.version},
         "libraries": None,
     }

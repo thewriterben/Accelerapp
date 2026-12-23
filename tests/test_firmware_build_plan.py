@@ -3,7 +3,7 @@ Tests for the firmware build plan (``accelerapp.firmware.build_plan``).
 
 Every board id, core, library, version and sketch name in this file is made
 up for the tests ("examplevendor", "Example Sensor Library", ...), except those
-of the ESP32 core, which the package index and the bus scan sketch need. None of
+of the ESP32 core, which the package index and the bus scan sketches need. None of
 the made-up ones is real, and none should be copied into a manifest.
 
 The refusal tests assert on ``BuildPlanRefused.field``, not only on the
@@ -279,31 +279,41 @@ class TestPackageIndex:
 
 
 class TestBusScanPlan:
-    BOARDS = [
-        "esp32:esp32:adafruit_qtpy_esp32s3_nopsram",
-        "esp32:esp32:adafruit_qtpy_esp32s3_n4r2",
-    ]
+    #: The sketch for each board. The last id is that of the module on the XIAO
+    #: Robot Board, which has none of its own.
+    SKETCHES = {
+        "esp32:esp32:adafruit_qtpy_esp32s3_nopsram": "bus_scan_qtpy_esp32s3",
+        "esp32:esp32:adafruit_qtpy_esp32s3_n4r2": "bus_scan_qtpy_esp32s3",
+        "esp32:esp32:XIAO_ESP32S3_Plus": "bus_scan_xiao_robot_board",
+    }
+    BOARDS = list(SKETCHES)
 
-    @pytest.mark.parametrize("board", BOARDS)
-    def test_both_boards(self, board):
+    @pytest.mark.parametrize(("board", "sketch"), SKETCHES.items())
+    def test_each_board(self, board, sketch):
         plan = plan_bus_scan(board, WORK)
         assert plan.pins == (Pin("core", "esp32:esp32", "4.0.0"),)
         assert plan.board_id == board
         assert plan.project_id == "bus-scan"
-        assert plan.compile_arguments[-1] == (
-            WORK + "\\projects\\bus-scan\\copy\\bus_scan_qtpy_esp32s3"
-        )
+        assert plan.compile_arguments[-1] == WORK + "\\projects\\bus-scan\\copy\\" + sketch
         assert plan.index_address == TestPackageIndex.ADDRESS
         assert_accounted_for(plan.compile_arguments, WORK, {board})
 
-    def test_the_sketch_is_in_the_package_under_that_name(self):
-        name = build_plan.BUS_SCAN_SKETCH
+    @pytest.mark.parametrize("name", sorted(set(SKETCHES.values())))
+    def test_each_sketch_is_in_the_package_under_that_name(self, name):
         folder = Path(build_plan.__file__).parent / "test_sketches" / name
         assert [path.name for path in folder.iterdir()] == [name + ".ino"]
 
     @pytest.mark.parametrize(
         "board",
-        ["esp32:esp32:esp32s3", BOARD, "", None, BOARDS[0] + ":CDCOnBoot=default"],
+        [
+            "esp32:esp32:esp32s3",
+            "esp32:esp32:XIAO_ESP32S3",  # the module without "Plus"
+            "esp32:esp32:XIAO_ESP32S3_PLUS",  # the board's name in the core, not its id
+            BOARD,
+            "",
+            None,
+            BOARDS[0] + ":CDCOnBoot=default",
+        ],
     )
     def test_any_other_board(self, board):
         refused("board_id", plan_bus_scan, board, WORK)
