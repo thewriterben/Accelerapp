@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - What to try when a first test fails
+
+- `docs/FIRST_TEST.md` and `accelerapp.firmware.first_test`: what to try, in order, for
+  each problem between the upload of a test sketch and the first readings of a project.
+  Every step names the pages it comes from. No step was tried on a real board yet.
+- `accelerapp bus-scan-check` and `accelerapp readings-check` print the steps for what
+  they found after the notes, or give them as `next_steps` with `--json`. An optional
+  part that did not answer gets them too, marked as only for a part that is fitted.
+- The server's `bus_scan_check` and `readings_check` give `next_steps` as well. Its two
+  upload calls give `if_it_fails`: what to try when the board is not found, when the
+  upload stops, and when the board prints nothing after it.
+- The files that the two checks keep are as they were, without the steps.
+
 ### Added - A read-only copy of a board's flash
 
 - `accelerapp flash-copy` and `accelerapp flash-copy-finish`: copy the whole flash of

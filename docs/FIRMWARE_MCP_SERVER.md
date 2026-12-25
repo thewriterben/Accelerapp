@@ -63,6 +63,11 @@ one works without it. A tool that needs one that is not set says which.
 - The two checks and the two upload calls give a reference for Oh-Ben-Claw's build
   record, under `build_record_reference`. A check's names the kept result, and an
   upload call's names the program.
+- The two checks give `next_steps`: for each kind of problem they found, what to try,
+  in order, with the sources (`FIRST_TEST.md`). The two upload calls give
+  `if_it_fails`: the same for an upload that stops, and for a board that is not found
+  or prints nothing. Each is the last key of its answer, so a client that cuts a long
+  answer short loses steps, and not the reference.
 
 ## Builds
 

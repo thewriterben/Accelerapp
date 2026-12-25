@@ -21,6 +21,7 @@ from accelerapp import __version__
 from accelerapp.cli import main as cli
 from accelerapp.firmware import build_run, mcp_server
 from accelerapp.firmware.build_plan import BUS_SCAN_BOARD_IDS, display_lines, plan_build
+from accelerapp.firmware.first_test import if_it_fails
 from accelerapp.firmware.inputs import InputRefused
 from accelerapp.firmware.mcp_protocol import Server, Tool, ToolRefused
 from accelerapp.firmware.mcp_server import (
@@ -488,6 +489,9 @@ class TestBusScan:
         error, text = self.check(place, scan(*found))
         result = json.loads(text)
         assert (error, result["passed"], result["problems"] == []) == (False, passed, passed)
+        # What to try comes last: an answer that a client cuts short loses that first.
+        assert list(result)[-2:] == ["build_record_reference", "next_steps"]
+        assert (result["next_steps"] == []) is passed
         # What the server had OpenBuildCore's script print, for the day of the log.
         preview, saved = place.base / "preview.json", place.base / "kept.json"
         preview.write_bytes(mcp_server._preview(mcp_server._project(PROJECT_ID), DAY)[0])
@@ -682,6 +686,7 @@ class TestReadings:
         given += ["--elf", str(elf), "--save", str(saved), "--json"]
         printed = CliRunner().invoke(cli, ["readings-check", str(place.logs / LOG), *given])
         result, expected = json.loads(text), {**json.loads(printed.output), **SAVED}
+        assert list(result)[-2:] == ["build_record_reference", "next_steps"]
         kept = kept_by(place, result)
         assert kept == saved.read_bytes() and sha256(kept) == expected.pop("reference")["sha256"]
         assert result["passed"] is passed
@@ -689,6 +694,7 @@ class TestReadings:
         expected["board"] = expected.pop("board_id")
         assert expected["board"] == "adafruit-qtpy-esp32s3"
         assert result == expected
+        assert (result["next_steps"] == []) is passed
 
     def test_readings_of_another_build_do_not_pass(self, place, elf):
         log = self.log(place, elf)
@@ -834,10 +840,13 @@ class TestUploadCalls:
 
     def test_the_bus_scans(self, place, built):
         arguments, reference = built.flash()
-        assert place.answered("bus_scan_flash_command", board_id=BOARD, port="COM3") == {
+        answer = place.answered("bus_scan_flash_command", board_id=BOARD, port="COM3")
+        assert answer == {
             "command": display_lines(arguments),
             "build_record_reference": reference,
+            "if_it_fails": if_it_fails(),
         }
+        assert list(answer)[-1] == "if_it_fails"
 
     def test_a_projects_is_the_one_the_two_commands_print(self, place, built, tmp_path):
         error, text = self.ask(place, scan(SENSOR, DISPLAY))
@@ -853,6 +862,8 @@ class TestUploadCalls:
             *("--binary-path", f"{WORK}\\projects\\{PROJECT_ID}\\out"),
             *("--manifest", place.manifest, "--bus-scan", kept),
         )
+        # The command prints no steps: nothing has failed yet, and its last line is the reference.
+        assert list(answer)[-1] == "if_it_fails" and answer.pop("if_it_fails") == if_it_fails()
         reference = answer.pop("build_record_reference")
         lines = answer.pop("command") + [f"build record reference: {json.dumps(reference)}"]
         assert printed.splitlines() == lines

@@ -26,6 +26,7 @@ from .firmware.build_run import (
 )
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
 from .firmware.esptool_read import Esptool, ReadRefused
+from .firmware.first_test import next_steps
 from .firmware.flash_copy import CopyRefused, GiveUp, Job, flash_size_from
 from .firmware.inputs import (
     InputRefused,
@@ -348,6 +349,8 @@ def flash_command_lines(board_id, port, binary_path, work_folder, project_id, ma
     The last line is a build record's reference to the program. Prints neither
     when a file is missing, was changed or was added since the build, when this
     package's sketch was changed since, or when there is no build. Runs nothing.
+
+    docs/FIRST_TEST.md says what to try when the upload fails.
     """
     if (project_id is None) == (manifest is None) or (manifest is None) != (bus_scan is None):
         raise click.UsageError(
@@ -482,6 +485,18 @@ class _Judgement(click.Command):
             raise click.UsageError("interrupted")
 
 
+def _echo_steps(to_try):
+    """Print what to try for a check's problems, each step with the pages it rests on."""
+    for entry in next_steps(to_try):
+        only_if = f" only if {entry['only_if']}," if "only_if" in entry else ""
+        for text in entry["for"]:
+            click.echo(f"what to try,{only_if} for: {text}")
+        for number, step in enumerate(entry["steps"], 1):
+            click.echo(f"  {number}. {step['try']}")
+            for source in step["sources"]:
+                click.echo(f"     {source}")
+
+
 @main.command("bus-scan-check", cls=_Judgement)
 @click.argument("capture", type=click.Path(exists=True, dir_okay=False))
 @click.option(
@@ -507,6 +522,9 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
     Check a bus scan's serial output against the parts a project expects.
 
     CAPTURE: Path to the text the bus scan test sketch printed
+
+    For a problem it also prints what to try, the first step first
+    (docs/FIRST_TEST.md).
 
     Ends with 0 when the check passes and 1 when it fails. Ends with 2 when it
     cannot be judged, when a file cannot be read, when the result cannot be
@@ -548,6 +566,7 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
             raise click.UsageError(f"--save: {refused}")
         output["reference"] = reference
     if as_json:
+        output["next_steps"] = next_steps(result.to_try)
         click.echo(json.dumps(output, indent=2))
     else:
         for part in result.parts:
@@ -557,6 +576,7 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
             click.echo(f"problem: {problem}")
         for note in result.notes:
             click.echo(f"note: {note}")
+        _echo_steps(result.to_try)
         if reference is not None:
             click.echo(f"saved, build record reference: {json.dumps(reference)}")
         click.echo("passed" if result.passed else "failed")
@@ -586,6 +606,9 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json, save)
     Check the readings a sensor sketch printed.
 
     CAPTURE: Path to the text the env-monitor-modules sketch printed
+
+    For a problem it also prints what to try, the first step first
+    (docs/FIRST_TEST.md).
 
     Judges the last run in the capture: the lines of the last start that printed
     any. A reading at an end of what the sensor can report fails, whatever range you
@@ -628,6 +651,7 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json, save)
             raise click.UsageError(f"--save: {refused}")
         output["reference"] = reference
     if as_json:
+        output["next_steps"] = next_steps(result.to_try)
         click.echo(json.dumps(output, indent=2))
     else:
         if result.elf_sha256 is not None:
@@ -646,6 +670,7 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json, save)
             click.echo(f"problem: {problem}")
         for note in result.notes:
             click.echo(f"note: {note}")
+        _echo_steps(result.to_try)
         if reference is not None:
             click.echo(f"saved, build record reference: {json.dumps(reference)}")
         click.echo("passed" if result.passed else "failed")

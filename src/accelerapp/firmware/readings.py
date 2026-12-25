@@ -28,6 +28,8 @@ import re
 from dataclasses import asdict, dataclass
 from typing import Any, Dict, List, Mapping, Optional, Set, Tuple
 
+from .first_test import Findings
+
 #: The project and the board named in every line of the sketch.
 PROJECT_ID = "env-monitor-modules"
 BOARD_ID = "adafruit-qtpy-esp32s3"
@@ -114,6 +116,9 @@ class ReadingsResult:
     quantities: Tuple[Quantity, ...]
     problems: Tuple[str, ...]
     notes: Tuple[str, ...]
+    #: The kind and the text of each problem, and of a silent optional part. The module
+    #: `first_test` has the steps for them. Not in `as_dict`, so not in a saved result.
+    to_try: Tuple[Tuple[str, str], ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -121,7 +126,9 @@ class ReadingsResult:
 
     def as_dict(self) -> Dict[str, Any]:
         """The result as plain data, with ``passed`` included."""
-        return {"passed": self.passed, **asdict(self)}
+        plain = asdict(self)
+        del plain["to_try"]
+        return {"passed": self.passed, **plain}
 
 
 @dataclass(frozen=True)
@@ -161,44 +168,47 @@ def check_readings(
         raise ReadingsRefused("elf_sha256", "must be 64 lower-case hexadecimal digits")
     runs, unread = _read_runs(capture)
 
-    problems: List[str] = []
-    notes: List[str] = []
+    findings = Findings()
     if unread:
-        notes.append(
+        findings.note(
             f"{unread} line(s) in the capture are not whole lines of the sketch and were not used."
         )
     if not runs:
-        problems.append(
+        findings.problem(
+            "no-line",
             "There is no whole line of the sketch in the capture. Either the sketch is not "
             "running, or the capture was too short, or the serial monitor added something to "
-            "each line, such as the time."
+            "each line, such as the time.",
         )
-        return ReadingsResult(
-            PROJECT_ID, BOARD_ID, None, 0, 0, 0, 0, (), tuple(problems), tuple(notes)
-        )
+        return ReadingsResult(PROJECT_ID, BOARD_ID, None, 0, 0, 0, 0, (), *findings.outcome())
 
     run = runs[-1]
     first, last = run[0], run[-1]
     if len(runs) > 1:
-        notes.append(
+        findings.note(
             f"The capture holds {len(runs) - 1} earlier run(s). Only the last run was checked."
         )
     missing = last.number - first.number + 1 - len(run)
     if missing:
-        notes.append(
+        findings.note(
             f"The capture has no line of {missing} of the tries between the run's first and last, "
             "so nothing is known about them."
         )
     if elf_sha256 is None:
-        notes.append("No build was given, so the check does not say whether this is the right one.")
+        findings.note(
+            "No build was given, so the check does not say whether this is the right one."
+        )
     elif last.run[0] != elf_sha256:
-        problems.append("Another build printed these lines: its ELF file has another SHA-256.")
+        findings.problem(
+            "another-build", "Another build printed these lines: its ELF file has another SHA-256."
+        )
 
     failed = [one for one in run if one.values is None]
     if failed:
-        problems.append(
+        findings.problem(
+            _kind(failed[-1]),
             f"{len(failed)} of {len(run)} tries gave no reading. The last one: "
-            f"{_why(failed[-1])}."
+            f"{_why(failed[-1])}.",
         )
     readings = [one.values for one in run if one.values is not None]
     quantities = []
@@ -210,21 +220,23 @@ def check_readings(
         )
         ends = sum(not least < value < most for value in values)
         if ends:
-            problems.append(
+            findings.problem(
+                "at-an-end",
                 f"{ends} of {len(values)} {name} readings are not inside what the sensor can "
                 f"report, {_span(least, most, unit)}. The driver cuts a result beyond an end to "
-                "that end, so a reading there is not a measurement."
+                "that end, so a reading there is not a measurement.",
             )
         if given is not None:
             outside = sum(not given[0] <= value <= given[1] for value in values)
             if outside:
-                problems.append(
+                findings.problem(
+                    "outside-range",
                     f"{outside} of {len(values)} {name} readings are outside the range given, "
-                    f"{_span(*given, unit)}."
+                    f"{_span(*given, unit)}.",
                 )
     unchecked = [name for name in SENSOR_RANGE if name not in ranges]
     if unchecked:
-        notes.append(
+        findings.note(
             f"No range was given for {', '.join(unchecked)}: only what the sensor can report "
             "was checked."
         )
@@ -237,8 +249,7 @@ def check_readings(
         missing,
         last.up_seconds - first.up_seconds,
         tuple(quantities),
-        tuple(problems),
-        tuple(notes),
+        *findings.outcome(),
     )
 
 
@@ -309,6 +320,17 @@ def _why(failed: _Try) -> str:
         for address, code in (("0x77", at77), ("0x76", at76))
     )
     return "; ".join(reasons)
+
+
+def _kind(failed: _Try) -> str:
+    """Which steps are for a failed try. The answer that says the most decides."""
+    if None in failed.codes:
+        return "bus-not-started"
+    if "-4" in failed.codes:
+        return "look-alike"
+    if "-6" in failed.codes or "-100" in failed.codes:
+        return "sensor-not-ready"
+    return "part-silent"
 
 
 def _span(low: float, high: float, unit: str) -> str:

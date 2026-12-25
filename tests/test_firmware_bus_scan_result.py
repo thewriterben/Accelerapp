@@ -54,6 +54,8 @@ class TestSave:
         assert result.exit_code == 0
         printed = json.loads(result.output)
         reference = printed.pop("reference")
+        # What to try next is printed, and is no part of the result that is kept.
+        assert list(printed)[-1] == "next_steps" and printed.pop("next_steps") == []
         document = json.loads(saved.read_bytes())
         assert list(document) == ["format", "accelerapp_version", "judged", "result"]
         assert document["format"] == "accelerapp-bus-scan-result/1"

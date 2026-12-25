@@ -42,12 +42,20 @@ def run(elf, *options, between=(), save="readings.json"):
 
 
 class TestSave:
+    def test_what_to_try_is_printed_before_the_reference(self, elf):
+        lines = run(elf, "--pressure", "300", "400").output.splitlines()
+        assert lines[-2].startswith("saved, ") and lines[-1] == "failed"
+        assert any(text.startswith("what to try, for: ") for text in lines[:-2])
+
     @pytest.mark.parametrize("ranges, passed", [((), True), (("--pressure", "300", "400"), False)])
     def test_it_is_kept_with_what_it_judged(self, elf, ranges, passed):
         result = run(elf, "--json", *ranges)
         assert result.exit_code == (0 if passed else 1), result.output
         printed = json.loads(result.output)
         reference = printed.pop("reference")
+        # What to try next is printed, and is no part of the result that is kept.
+        assert list(printed)[-1] == "next_steps"
+        assert (printed.pop("next_steps") == []) is passed
         kept = elf.with_name("readings.json").read_bytes()
         assert reference == {"kind": "test_result", "id": "readings.json", "sha256": sha256(kept)}
         document = json.loads(kept)

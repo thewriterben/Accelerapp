@@ -48,6 +48,7 @@ from .build_run import (
     checked_project_flash_command,
 )
 from .bus_scan import MAX_CAPTURE, BusScanRefused, BusScanResult, check_bus_scan
+from .first_test import if_it_fails, next_steps
 from .inputs import InputRefused, look_up_board, read_capture, read_elf, read_program
 from .kept_result import ResultNotSaved, save_once
 from .mcp_protocol import Server, Tool, ToolRefused
@@ -278,7 +279,12 @@ def bus_scan_check(project_id: str, log: str) -> Dict[str, Any]:
     result, judged = _judge_scan(_project(project_id), scan)
     kept = bus_scan_result.result_bytes(result, *judged, version=__version__)
     reference = _keep("bus-scan", scan, kept)
-    return {**result.as_dict(), **scan.as_dict(), "build_record_reference": reference}
+    return {
+        **result.as_dict(),
+        **scan.as_dict(),
+        "build_record_reference": reference,
+        "next_steps": next_steps(result.to_try),
+    }
 
 
 def readings_check(
@@ -298,13 +304,19 @@ def readings_check(
     answer = result.as_dict()
     # This is the board's name in the log. In the other answers board_id is Arduino's id.
     answer["board"] = answer.pop("board_id")
-    return {**answer, **printed.as_dict(), "build_record_reference": reference}
+    return {
+        **answer,
+        **printed.as_dict(),
+        "build_record_reference": reference,
+        "next_steps": next_steps(result.to_try),
+    }
 
 
 def bus_scan_flash_command(board_id: str, port: str) -> Dict[str, Any]:
     plan = plan_bus_scan(board_id, _setting(WORK_FOLDER))
     target = (board_id, port, plan.output_folder, plan.work_folder)
-    return _upload(*checked_flash_command(*target, BUS_SCAN_PROJECT_ID))
+    upload = _upload(*checked_flash_command(*target, BUS_SCAN_PROJECT_ID))
+    return {**upload, "if_it_fails": if_it_fails()}
 
 
 def project_flash_command(
@@ -318,7 +330,7 @@ def project_flash_command(
     kept = bus_scan_result.result_bytes(result, *judged, version=__version__)
     target = (lookup.board_id, port, plan.output_folder, plan.work_folder)
     upload = _upload(*checked_project_flash_command(project.data, kept, *target))
-    return {**upload, **scan.as_dict()}
+    return {**upload, **scan.as_dict(), "if_it_fails": if_it_fails()}
 
 
 _ARGUMENTS: Dict[str, Dict[str, Any]] = {
@@ -358,6 +370,14 @@ _BUILDS = (
 _THREE_ANSWERS = (
     " `passed` is true or false, and `problems` says why it is false. An answer that starts "
     "with 'cannot be judged' is neither."
+)
+_NEXT = (
+    " `next_steps` says what to try for the problems, the first step first, each with the pages "
+    "it rests on. An entry with `only_if` is for the case that it names."
+)
+_IF_IT_FAILS = (
+    " `if_it_fails` says what to try when the port is not in the list, when the upload stops, "
+    "and when the board prints nothing after it, the first step first."
 )
 _KEPT = (
     " The result is kept in a file, passed or failed, and `build_record_reference` is the "
@@ -430,7 +450,7 @@ TOOLS = (
         "cannot be judged",
         "Whether every part a project needs answered in a log of the bus scan sketch. The "
         "project is taken as it is now. The wiring is not: it may have changed since "
-        "`log_saved`." + _THREE_ANSWERS + _KEPT,
+        "`log_saved`." + _THREE_ANSWERS + _NEXT + _KEPT,
         ["project_id", "log"],
         adds=True,
     ),
@@ -438,7 +458,10 @@ TOOLS = (
         readings_check,
         "cannot be judged",
         "Whether the readings in a log of a project's sketch are ones its sensor can report, "
-        "are in the ranges given, and come from the project's last build." + _THREE_ANSWERS + _KEPT
+        "are in the ranges given, and come from the project's last build."
+        + _THREE_ANSWERS
+        + _NEXT
+        + _KEPT
         # The board matters here only for where the build is.
         + _WHICH_BOARD,
         ["project_id", "log"],
@@ -450,7 +473,7 @@ TOOLS = (
         "refused",
         "The command that uploads the last build of the bus scan sketch, for a person to run. "
         "It has one quoted argument per line. Uploads nothing. Refused when there is no build, "
-        "or when a file of it has changed since.",
+        "or when a file of it has changed since." + _IF_IT_FAILS,
         ["board_id", "port"],
     ),
     _tool(
@@ -460,6 +483,7 @@ TOOLS = (
         "quoted argument per line. Uploads nothing. Refused when bus_scan_log does not pass "
         "bus_scan_check, when there is no build, or when a file of it has changed since. If the "
         "wiring has changed since `log_saved`, ask for a new scan first: this cannot see that."
+        + _IF_IT_FAILS
         + _WHICH_BOARD,
         ["project_id", "port", "bus_scan_log"],
         ["board_id"],
