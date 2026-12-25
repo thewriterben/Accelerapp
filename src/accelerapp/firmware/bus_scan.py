@@ -21,6 +21,8 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
+from .first_test import Findings
+
 # ---------------------------------------------------------------------------
 # The grammar of the sketch's output. Every pattern is used with ``fullmatch``:
 # ``re.match`` with a trailing ``$`` accepts a value that ends in a newline.
@@ -106,6 +108,9 @@ class BusScanResult:
     extra: Tuple[int, ...]
     problems: Tuple[str, ...]
     notes: Tuple[str, ...]
+    #: The kind and the text of each problem, and of a silent optional part. The module
+    #: `first_test` has the steps for them. Not in `as_dict`, so not in a saved result.
+    to_try: Tuple[Tuple[str, str], ...] = ()
 
     @property
     def passed(self) -> bool:
@@ -434,47 +439,51 @@ def check_bus_scan(
         raise BusScanRefused("preview", f"is not a preview of {project_id}")
 
     scans, damaged = read_scans(capture)
-    problems: List[str] = []
-    notes: List[str] = []
+    findings = Findings()
     if damaged:
-        notes.append(f"{damaged} damaged scan(s) in the capture were not used.")
+        findings.note(f"{damaged} damaged scan(s) in the capture were not used.")
     if not scans:
-        problems.append(
+        findings.problem(
+            "no-scan",
             "There is no whole scan in the capture. Either the test sketch is not running, or "
             "the capture was too short, or the serial monitor added something to each line, "
-            "such as the time."
+            "such as the time.",
         )
-        return BusScanResult(project_id, (), (), tuple(problems), tuple(notes))
+        return BusScanResult(project_id, (), (), *findings.outcome())
 
     scan = scans[-1]
     expected = _expected_parts(manifest, preview, scan)
     if any(_outcome_of(other) != _outcome_of(scan) for other in scans[:-1]):
-        notes.append(
+        findings.note(
             "Earlier scans in the capture gave a different answer; the last one was used. "
             "If nothing was plugged in or out meanwhile, a contact may be loose."
         )
     if scan.start_failed:
-        problems.append("The board could not start its I2C bus, so nothing was scanned.")
-        return BusScanResult(project_id, tuple(expected), (), tuple(problems), tuple(notes))
+        findings.problem(
+            "bus-not-started", "The board could not start its I2C bus, so nothing was scanned."
+        )
+        return BusScanResult(project_id, tuple(expected), (), *findings.outcome())
     if scan.errors:
-        problems.append(
+        findings.problem(
+            "bus-errors",
             f"The bus gave an error at {len(scan.errors)} address(es), the first "
             f"{_hex(scan.errors[0][0])} with code {scan.errors[0][1]}. A healthy bus gives none: "
-            "check that the lead is fully in at both ends."
+            "check that the lead is fully in at both ends.",
         )
 
     parts = tuple(_look_for(part, scan.found) for part in expected)
     for part in parts:
         name = f"{part.ref} ({part.part_id})"
         if part.answered is None and part.optional:
-            notes.append(
+            findings.note(
                 f"{name} did not answer on {_hexes(part.addresses)}. It is optional: that is "
-                "right if it is not fitted, and a fault if it is."
+                "right if it is not fitted, and a fault if it is.",
+                "optional-part-silent",
             )
         elif part.answered is None:
-            problems.append(f"{name} did not answer on {_hexes(part.addresses)}.")
+            findings.problem("part-silent", f"{name} did not answer on {_hexes(part.addresses)}.")
         elif part.default is not None and part.answered != part.default:
-            notes.append(
+            findings.note(
                 f"{name} answered on {_hex(part.answered)}, not {_hex(part.default)}, its address "
                 f"as shipped. The project's firmware must use {_hex(part.answered)}."
             )
@@ -483,5 +492,5 @@ def check_bus_scan(
     answered = {part.answered for part in parts}
     extra = tuple(address for address in scan.found if address not in answered)
     if extra:
-        notes.append(f"Something the project does not name also answered, on {_hexes(extra)}.")
-    return BusScanResult(project_id, parts, extra, tuple(problems), tuple(notes))
+        findings.note(f"Something the project does not name also answered, on {_hexes(extra)}.")
+    return BusScanResult(project_id, parts, extra, *findings.outcome())

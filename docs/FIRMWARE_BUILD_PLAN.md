@@ -646,6 +646,8 @@ What to know before running the call:
   file in it, at byte 176 in the builds for these three board ids. The reference has
   the SHA-256 of the whole `.ino.bin` file, so do not expect a board that reports
   the hash in its program to report this one.
+- **When the upload fails**, or the board prints nothing after it, `FIRST_TEST.md` has
+  what to try, in order. The command does not print it.
 
 ## For the slice that installs
 

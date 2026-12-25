@@ -51,10 +51,12 @@ compiler's command line only, none about the sketch or the driver. The core's C
 library can print decimals, which some small ones cannot. No other board or core was
 tried.
 
-Save the serial output to a file, without timestamps. The board prints only while a
-terminal has its port open with the DTR line high. Oh-Ben-Claw's `serial_monitor` does
-that while it reads, if its entry for the port says `lines = "both-high"`. The sketch
-prints a line about every ten seconds, so a minute gives about six. Then:
+Upload the project's program first: after a bus scan the scan's test sketch is still on
+the board, and it prints no readings. Save the serial output to a file, without
+timestamps. The board prints only while a terminal has its port open with the DTR line
+high. Oh-Ben-Claw's `serial_monitor` does that while it reads, if its entry for the port
+says `lines = "both-high"`. The sketch prints at 115200 baud, a line about every ten
+seconds, so a minute gives about six. Then:
 
 ```
 accelerapp readings-check CAPTURE [--elf FILE] [--temperature LOW HIGH]
@@ -151,7 +153,9 @@ here.
 | `--elf` was given, and another build printed the lines | Fail |
 | There is no whole line of the sketch in the capture | Fail |
 
-One row that says "Fail" is enough, whatever other rows apply.
+One row that says "Fail" is enough, whatever other rows apply. What to try then is in
+`FIRST_TEST.md`: the command prints those steps after the notes, or gives them as
+`next_steps` with `--json`. The kept result does not hold them.
 
 A run is the lines of one start of the board. The last run is the last one in the
 capture, so a later start that printed nothing into it does not show.

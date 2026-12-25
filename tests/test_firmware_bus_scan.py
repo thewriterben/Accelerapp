@@ -427,7 +427,7 @@ def test_module_opens_and_starts_nothing():
             imported.add(node.module)
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
             called.add(node.func.id)
-    assert imported == {"__future__", "re", "dataclasses", "typing"}
+    assert imported == {"__future__", "re", "dataclasses", "typing", "first_test"}
     assert not called & {"open", "exec", "eval", "compile", "__import__", "input"}
 
 

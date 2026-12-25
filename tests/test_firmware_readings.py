@@ -584,7 +584,7 @@ def test_module_opens_and_starts_nothing():
             imported.update(alias.name for alias in node.names)
         elif isinstance(node, ast.ImportFrom):
             imported.add(node.module)
-    assert imported == {"__future__", "re", "dataclasses", "typing"}
+    assert imported == {"__future__", "re", "dataclasses", "typing", "first_test"}
     called = {
         node.func.id
         for node in ast.walk(tree)

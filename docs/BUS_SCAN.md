@@ -58,8 +58,10 @@ option.
 
 Each sketch scans, waits three seconds and scans again. A scan is longer when
 addresses time out: the core waits up to 50 ms for each, 5.6 seconds for all 112.
-Save at least twenty seconds of the serial output to a file, without timestamps,
-then:
+Save at least twenty seconds of the serial output to a file, without timestamps. Read
+the port at 115200 baud and with its DTR line high, as for a project's program
+(`READINGS_CHECK.md`). If other lines come and no scan, another program may be on the
+board: upload the test sketch first. Then:
 
 ```
 accelerapp bus-scan-check CAPTURE --manifest MANIFEST --preview PREVIEW [--json] [--save FILE]
@@ -172,6 +174,11 @@ too.
 | There is no whole scan in the capture | Fail |
 
 The three notes are Benji's choices of 2026-12-21.
+
+What to try when a scan fails is in `FIRST_TEST.md`. The command prints those steps
+after the notes, or gives them as `next_steps` with `--json`. An optional part that did
+not answer gets them too, marked as only for a part that is fitted (Benji's choice,
+2026-12-25). The kept result does not hold them.
 
 It cannot be judged when:
 
