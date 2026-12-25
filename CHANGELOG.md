@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - A read-only copy of a board's flash
+
+- `accelerapp flash-copy` and `accelerapp flash-copy-finish`: copy the whole flash of
+  a board into a file with esptool, in pieces, and give the file its name only when
+  esptool says that the chip's digest over all of it matches. A read that stops is
+  halved down to one block, and that block is read in two parts: with esptool 5.3.1 a
+  read over the chip's own USB connection stops at some blocks (`docs/FLASH_COPY.md`).
+- `accelerapp.firmware.esptool_read`: starts esptool with `flash-id`, `read-flash` and
+  `verify-flash` and nothing else, and only when the environment variable `XR_BOARD`
+  names the port. The path of esptool and the size of the flash are inputs. A time
+  limit ends esptool together with what it started, on Windows and on Linux, and the
+  chip's hardware address is left out of what is kept or shown.
+- No board has run the two commands. They come from scripts that copied one board on
+  2026-12-24, and their tests use a stand-in for esptool that opens no port. The tests
+  also change the two modules in 38 ways and check that each change is caught.
+
 ### Added - Kept results of the two checks
 
 - `accelerapp readings-check --save FILE`: keeps the result, passed or failed, in a new
