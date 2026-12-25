@@ -265,7 +265,8 @@ Each is cheap to change until a board has run a sketch.
 4. For the Robot Board, the bench steps before it. OBC Master,
    `docs/xiao-robot/BUILD-PLAN.md`, Stage 1, has them and the state the board must be
    in; the scan is step 11. An upload replaces the firmware the board was shipped
-   with. Step 10, which is optional, keeps a copy of that first.
+   with. Step 10, which is optional, keeps a copy of that first; `FLASH_COPY.md`
+   has the two commands for it.
 
 ## Sources
 

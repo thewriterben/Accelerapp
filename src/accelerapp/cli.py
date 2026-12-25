@@ -25,6 +25,8 @@ from .firmware.build_run import (
     checked_project_flash_command,
 )
 from .firmware.bus_scan import MAX_CAPTURE, BusScanRefused, check_bus_scan
+from .firmware.esptool_read import Esptool, ReadRefused
+from .firmware.flash_copy import CopyRefused, GiveUp, Job, flash_size_from
 from .firmware.inputs import (
     InputRefused,
     look_up_board,
@@ -367,6 +369,104 @@ def flash_command_lines(board_id, port, binary_path, work_folder, project_id, ma
     for line in lines:
         click.echo(line)
     click.echo(f"build record reference: {json.dumps(reference)}")
+
+
+def _flash_copy_options(command):
+    """The options that flash-copy and flash-copy-finish share."""
+    options = (
+        click.option(
+            "--esptool",
+            "program",
+            required=True,
+            help="Full path of the esptool program: a file named esptool or esptool.exe",
+        ),
+        click.option("--port", required=True, help="Serial port of the board"),
+        click.option("--chip", required=True, help="Type of chip, for example esp32s3"),
+        click.option(
+            "--flash-size",
+            required=True,
+            help="Size of the flash: 16MB, a number of bytes, or 0x1000000",
+        ),
+        click.option(
+            "--out",
+            required=True,
+            type=click.Path(exists=True, file_okay=False),
+            help="Folder for the copy. It has to be there already",
+        ),
+    )
+    for option in reversed(options):
+        command = option(command)
+    return command
+
+
+def _to_stderr(line):
+    click.echo(line, err=True)
+
+
+@contextmanager
+def _flash_copy_job(program, port, chip, flash_size, out):
+    """The job of a flash-copy command. When it fails, its notes go to stderr first."""
+    try:
+        reader = Esptool(program, port, chip)
+        job = Job(out, reader, flash_size_from(flash_size), say=_to_stderr)
+        try:
+            yield job
+        except BaseException:
+            for note in job.notes:
+                click.echo(f"note: {note}", err=True)
+            raise
+    except (ReadRefused, CopyRefused) as refused:
+        raise click.UsageError(f"refused: {refused}")
+    except GiveUp as gave_up:
+        raise click.ClickException(str(gave_up))
+    except OSError as error:
+        raise click.ClickException(f"a file could not be read, written or deleted: {error}")
+
+
+@main.command("flash-copy")
+@_flash_copy_options
+def flash_copy_read(program, port, chip, flash_size, out):
+    """
+    Read the pieces of a board's flash that are still missing into --out.
+
+    Starts esptool, with flash-id and read-flash only: nothing is written to
+    the chip. Every run of esptool resets the board. esptool starts only when
+    the environment variable XR_BOARD is set to the port.
+
+    A read that stops is halved until one block is left, and that block is
+    read in two parts. Run the command again to go on where a run ended;
+    flash-copy-finish then checks the copy. See docs/FLASH_COPY.md.
+
+    Ends with 0 when every piece is there, 1 when the run gave up or was
+    interrupted, 2 when it was refused.
+    """
+    with _flash_copy_job(program, port, chip, flash_size, out) as job:
+        read = job.copy()
+        result = {"pieces_read": read, "pieces": len(job.addresses()), "notes": list(job.notes)}
+    click.echo(json.dumps(result, indent=2))
+
+
+@main.command("flash-copy-finish")
+@_flash_copy_options
+def flash_copy_finish(program, port, chip, flash_size, out):
+    """
+    Join the pieces, check the whole file against the chip, and name it.
+
+    Starts esptool, with flash-id and verify-flash only: nothing is written to
+    the chip. Every run of esptool resets the board. esptool starts only when
+    the environment variable XR_BOARD is set to the port.
+
+    The file gets its final name, flash-copy.bin, only when esptool says that
+    the chip's own digest over the whole flash matches the file. A piece that
+    differs is removed, so that flash-copy reads it again.
+
+    Prints the report, which is also kept as flash-copy.report.json. Ends with
+    0 when the copy is checked and named, 1 when the run gave up or was
+    interrupted, 2 when it was refused.
+    """
+    with _flash_copy_job(program, port, chip, flash_size, out) as job:
+        report = job.finish()
+    click.echo(json.dumps(report, indent=2))
 
 
 class _Judgement(click.Command):
