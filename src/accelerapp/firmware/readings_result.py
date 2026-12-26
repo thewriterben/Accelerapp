@@ -15,12 +15,13 @@ from typing import Any, Dict, Tuple
 from .kept_result import document_bytes, judged_file
 from .readings import ReadingsResult
 
-#: Changes when a key is added, removed or given another meaning.
+#: Changes when a key is added, removed or given another meaning. Oh-Ben-Claw's build
+#: record reads this name: for a checked step `readings` it takes no other.
 FORMAT = "accelerapp-readings-result/1"
 
 #: The same for a check of many hours by the board's own count, whose result also has
 #: `hours` and `since_start`. It has a name of its own, so that nothing takes one for the
-#: other.
+#: other. For a checked step `soak` the build record takes only this one.
 SOAK_FORMAT = "accelerapp-soak-result/1"
 
 

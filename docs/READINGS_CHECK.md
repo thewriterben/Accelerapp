@@ -122,8 +122,10 @@ The command then prints a reference to the file for Oh-Ben-Claw's build record.
 `BUS_SCAN.md` says under "Keeping the result" what a reference is, which file names
 `--save` takes and which ids the record refuses. The same holds here.
 
-The two formats keep a minute and a day apart. Oh-Ben-Claw's build record takes only
-the first for the step `readings`, and has no step for the second yet.
+The two formats keep a minute and a day apart. A build record of Oh-Ben-Claw that
+was opened with these steps as checked steps opens the result before it takes the
+step as done: for the step `readings` it takes only the first format, for the step
+`soak` only the second. `BUS_SCAN.md` says which file it asks for.
 
 `--save` needs `--elf`, because a kept result names the build it was judged with. It
 names two files of that build. The sketch prints the SHA-256 of the ELF file, and the
