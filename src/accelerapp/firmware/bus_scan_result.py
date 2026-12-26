@@ -21,7 +21,8 @@ from .build_plan import BuildPlanRefused, _shown
 from .bus_scan import BusScanResult
 from .kept_result import document_bytes, judged_file
 
-#: Changes when a key is added, removed or given another meaning.
+#: Changes when a key is added, removed or given another meaning. Oh-Ben-Claw's build
+#: record reads this name: for a checked step `bus-scan` it takes no other.
 FORMAT = "accelerapp-bus-scan-result/1"
 
 

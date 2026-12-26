@@ -97,8 +97,14 @@ It says nothing about whether the part measures correctly.
 The command then prints a reference with the kind `test_result`, the file's name
 as its id, and the file's SHA-256. With `--json` it is under the key `reference`.
 A reference in Oh-Ben-Claw's build record has that form; which ids the record
-refuses is below. Nothing puts the reference in a record by itself, and the
-record does not look for the file, so keep the file.
+refuses is below. Nothing puts the reference in a record by itself, so keep
+the file.
+
+A record that was opened with `bus-scan` as a checked step opens the result
+before it takes that step as done. It asks for the file in `check-results`,
+under the name that the assistant's tool for this check gives it
+(`FIRMWARE_MCP_SERVER.md`). It takes only the format above, and only a check
+that passed. A record without that checked step does not look for the file.
 
 `accelerapp flash-command` asks for this file before it prints the upload call for
 the project's own sketch. It takes only a result that passed, and only with the
