@@ -53,7 +53,7 @@ from .inputs import InputRefused, look_up_board, read_capture, read_elf, read_pr
 from .kept_result import ResultNotSaved, save_once
 from .mcp_protocol import Server, Tool, ToolRefused
 from .readings import MAX_CAPTURE as MAX_READINGS_CAPTURE
-from .readings import ReadingsRefused, check_readings
+from .readings import MAX_HOURS, ReadingsRefused, check_readings
 
 #: The variables that name a folder or, for the third and the last, a file. Each is asked
 #: for when a tool needs it, so without one the other tools still work.
@@ -288,7 +288,11 @@ def bus_scan_check(project_id: str, log: str) -> Dict[str, Any]:
 
 
 def readings_check(
-    project_id: str, log: str, board_id: Optional[str] = None, **ranges: Any
+    project_id: str,
+    log: str,
+    board_id: Optional[str] = None,
+    hours: Optional[int] = None,
+    **ranges: Any,
 ) -> Dict[str, Any]:
     project, printed = _project(project_id), _log(log)
     plan, _ = _plan(project, board_id)
@@ -297,10 +301,10 @@ def readings_check(
     elf = read_elf(built)
     program = read_program(built, elf["sha256"])
     data, text = read_capture(printed.path, MAX_READINGS_CAPTURE)
-    result = check_readings(text, ranges, elf["sha256"])
+    result = check_readings(text, ranges, elf["sha256"], hours)
     judged = ((printed.path.name, data), elf, program)
     kept = readings_result.result_bytes(result, *judged, version=__version__)
-    reference = _keep("readings", printed, kept)
+    reference = _keep("readings" if hours is None else "soak", printed, kept)
     answer = result.as_dict()
     # This is the board's name in the log. In the other answers board_id is Arduino's id.
     answer["board"] = answer.pop("board_id")
@@ -349,6 +353,13 @@ _ARGUMENTS: Dict[str, Dict[str, Any]] = {
     },
 }
 _ARGUMENTS["bus_scan_log"] = _ARGUMENTS["log"]
+_ARGUMENTS["hours"] = {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": MAX_HOURS,
+    "description": "How many hours the board has to have run since its start, with every try "
+    "giving a reading, such as 24. Leave it out to check only the readings in the log",
+}
 for _quantity, _unit in (("temperature", "C"), ("humidity", "%"), ("pressure", "hPa")):
     _ARGUMENTS[_quantity] = {
         "type": "array",
@@ -458,14 +469,16 @@ TOOLS = (
         readings_check,
         "cannot be judged",
         "Whether the readings in a log of a project's sketch are ones its sensor can report, "
-        "are in the ranges given, and come from the project's last build."
+        "are in the ranges given, and come from the project's last build. With `hours` it also "
+        "judges what the board itself counted since its start, so nobody has to watch it: the "
+        "board runs that long, and about a minute is logged at the end."
         + _THREE_ANSWERS
         + _NEXT
         + _KEPT
         # The board matters here only for where the build is.
         + _WHICH_BOARD,
         ["project_id", "log"],
-        ["board_id", "temperature", "humidity", "pressure"],
+        ["board_id", "hours", "temperature", "humidity", "pressure"],
         adds=True,
     ),
     _tool(

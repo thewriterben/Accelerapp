@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - A day of readings, by the board's own count
+
+- The sketch of `env-monitor-modules` prints a second line with every try: how many
+  tries there were since its start, how many gave no reading and which was the last of
+  them, the longest time between two, and the lowest and the highest of each quantity.
+  A check value at its end shows a damaged line. The first line is as it was.
+- `accelerapp readings-check --hours N`, and `hours` for the server's `readings_check`:
+  the check passes only when the board ran that long since its start and every try gave
+  a reading in range. The board runs a day by itself, and a capture of a minute at the
+  end is enough (`docs/READINGS_CHECK.md`, "A whole day"). No board has run the sketch.
+- The result of such a check is kept as `accelerapp-soak-result/1`, so that nothing
+  takes a minute for a day. Without hours, the result has the keys that it had.
+- `docs/FIRST_TEST.md`: what to try when the board's count is missing, too short, or
+  shows that the sketch stood still.
+- A capture may have 10,000,000 characters, up from 4,000,000: a day is now twice the
+  lines.
+
 ### Added - What to try when a first test fails
 
 - `docs/FIRST_TEST.md` and `accelerapp.firmware.first_test`: what to try, in order, for

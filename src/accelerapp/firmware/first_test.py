@@ -293,6 +293,43 @@ STEPS: Mapping[str, Tuple[Step, ...]] = {
             (READINGS_DOC,),
         ),
     ),
+    "no-count": (
+        Step(
+            "Capture at least a minute of what the board prints again, without timestamps, and "
+            "check again: after each reading the board prints its count in a line of its own.",
+            (READINGS_DOC,),
+        ),
+        Step(
+            "If no line begins with `OBC-SINCE-START`, the program on the board is older than the "
+            "count. Build the project's program again and upload it. The hours then begin again.",
+            (READINGS_DOC,),
+        ),
+    ),
+    "too-short": (
+        Step(
+            "Leave the board running until the hours are over, and check again. Do not press "
+            "RESET and do not unplug it: each start begins the count again.",
+            (READINGS_DOC,),
+        ),
+        Step(
+            "If it should have run longer, see whether opening the port starts the board again: "
+            "take two captures a few minutes apart. If `boot=` differs between them, the hours "
+            "cannot be read this way.",
+            (READINGS_DOC,),
+        ),
+        Step(
+            "Leave the board on one USB supply for all the hours. Moving its cable, for example "
+            "from a charger to the computer, starts it again.",
+            (READINGS_DOC,),
+        ),
+    ),
+    "stood-still": (
+        Step(
+            "Press RESET and let the hours run again. If it happens again, keep both results: the "
+            "sketch does not wait that long by itself, and nothing here explains it yet.",
+            (READINGS_DOC,),
+        ),
+    ),
 }
 
 #: What a person sees when an upload goes wrong, and the kind of its steps.

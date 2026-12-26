@@ -126,7 +126,8 @@ is fitted. The scan passes without it.
 
 `READINGS_CHECK.md` says when the readings fail. When tries gave no reading, the steps
 are those for the last of them: the bus did not start, a part did not answer, another
-sensor answered, or the sensor did not get ready.
+sensor answered, or the sensor did not get ready. The last three headings are only for
+a check that asks for hours, such as a day.
 
 ### No whole line
 
@@ -179,6 +180,29 @@ sensor answered, or the sensor did not get ready.
    stands. (19)
 2. Compare with a second instrument beside the sensor. If the two agree, the range was
    wrong. Do not widen it only to pass. (19)
+
+### No count since the start
+
+1. Capture at least a minute of what the board prints again, without timestamps, and
+   check again: after each reading the board prints its count in a line of its own. (19)
+2. If no line begins with `OBC-SINCE-START`, the program on the board is older than the
+   count. Build the project's program again and upload it. The hours then begin again.
+   (19)
+
+### The board did not run long enough
+
+1. Leave the board running until the hours are over, and check again. Do not press RESET
+   and do not unplug it: each start begins the count again. (19)
+2. If it should have run longer, see whether opening the port starts the board again:
+   take two captures a few minutes apart. If `boot=` differs between them, the hours
+   cannot be read this way. (19)
+3. Leave the board on one USB supply for all the hours. Moving its cable, for example
+   from a charger to the computer, starts it again. (19)
+
+### Too long between two tries
+
+1. Press RESET and let the hours run again. If it happens again, keep both results: the
+   sketch does not wait that long by itself, and nothing here explains it yet. (19)
 
 ## How the steps are kept
 

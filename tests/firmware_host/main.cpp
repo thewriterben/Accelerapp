@@ -3,9 +3,13 @@
 // how the sketch behaves and not how the sensor does.
 //
 // The first argument is the random number of this start, in hexadecimal. Each
-// further argument is one try, and says what the sensor is like during it:
+// further argument is one try, or as many tries as the number after a * in it,
+// so that works*8640 is about a day. It says what the sensor is like then:
 //
 //   works        a sensor on 0x77
+//   higher       the same, with more of each of the three quantities
+//   lower        the same, with less of each
+//   stands-still the same, on a board that first does nothing for 90 seconds
 //   at-0x76      a sensor on 0x76
 //   absent       nothing answers
 //   other-part   a part on 0x77 with another chip id
@@ -69,10 +73,15 @@ static void measured() {
   if (readyAt < 0 || clockMicroseconds < readyAt) return;
   readyAt = -1;
   registers[0xF3] = 0;
-  const uint32_t temperature = sensor == "at-0x80000" ? 0x80000 : sensor == "too-hot" ? 0xFFFF0 : 519888;
+  uint32_t pressure = 415148, temperature = 519888, humidity = 23040;
+  if (sensor == "at-0x80000") temperature = 0x80000;
+  if (sensor == "too-hot") temperature = 0xFFFF0;
+  // The raw pressure is the one that falls when its quantity rises.
+  if (sensor == "higher") pressure -= 5000, temperature += 10000, humidity += 2000;
+  if (sensor == "lower") pressure += 5000, temperature -= 10000, humidity -= 2000;
   // A quantity whose oversampling is not set is not measured.
-  put(0xF7, registers[0xF4] & 0x1C ? 415148 : 0x80000, registers[0xF4] & 0xE0 ? temperature : 0x80000,
-      registers[0xF2] & 0x07 ? 23040 : 0x8000);
+  put(0xF7, registers[0xF4] & 0x1C ? pressure : 0x80000, registers[0xF4] & 0xE0 ? temperature : 0x80000,
+      registers[0xF2] & 0x07 ? humidity : 0x8000);
 }
 
 static bool answers(uint8_t address) {
@@ -80,6 +89,7 @@ static bool answers(uint8_t address) {
 }
 
 bool HostWire::begin() {
+  if (sensor == "stands-still") clockMicroseconds += 90000000;
   return sensor != "bus-off";
 }
 
@@ -164,11 +174,14 @@ int main(int count, char **words) {
   randomNumber = strtoul(words[1], nullptr, 16);
   setup();
   for (int i = 2; i < count; i++) {
-    if (sensor != words[i]) {
-      sensor = words[i];
+    const std::string word = words[i];
+    const size_t star = word.find('*');
+    if (sensor != word.substr(0, star)) {
+      sensor = word.substr(0, star);
       reset();  // it was changed, so it starts from nothing
     }
-    loop();
+    int left = star == std::string::npos ? 1 : atoi(word.c_str() + star + 1);
+    while (left-- > 0) loop();
   }
   return 0;
 }

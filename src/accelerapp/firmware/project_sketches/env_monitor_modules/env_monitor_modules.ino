@@ -5,9 +5,9 @@
 // NOT YET RUN. No board has run this sketch. docs/READINGS_CHECK.md says what
 // it was compiled with.
 //
-// About every ten seconds it prints one line over USB: a reading, or why there
-// is none. accelerapp/firmware/readings.py reads these lines, so change them in
-// both places.
+// About every ten seconds it tries to read the sensor, and prints two lines over
+// USB: the reading, or why there is none, and what it has counted since its start.
+// accelerapp/firmware/readings.py reads these lines, so change them in both places.
 //
 // src/bme280 is Bosch's own driver for the sensor, version 3.5.1, unchanged.
 
@@ -16,6 +16,7 @@
 #include <esp_app_desc.h>
 #include <esp_random.h>
 #include <esp_timer.h>
+#include <math.h>
 
 #include "src/bme280/bme280.h"
 
@@ -45,7 +46,14 @@ char elf[2 * sizeof(esp_app_desc_t::app_elf_sha256) + 1];
 // Drawn at each start. It shows a restart that falls between two captures.
 uint32_t boot = 0;
 
+// The count since the start. It is kept in RAM, so each start begins it again.
 uint32_t tries = 0;
+uint32_t failed = 0;
+char lastFailed[136] = "";  // which try, when and why. Empty while none has failed.
+uint32_t previousTry = 0;   // when it ended, in seconds since the start
+uint32_t longestPause = 0;  // between two tries, or between the start and the first
+struct bme280_data lowest = {};
+struct bme280_data highest = {};
 
 int8_t busRead(uint8_t reg, uint8_t *data, uint32_t length, void *context) {
   const uint8_t address = *static_cast<uint8_t *>(context);
@@ -112,6 +120,53 @@ int8_t measure(uint8_t address, struct bme280_data *data) {
   return bme280_get_sensor_data(BME280_ALL, data, &device);
 }
 
+// Adds the try that just ended. `reading` is null when it gave none.
+void addToCount(const struct bme280_data *reading, const char *outcome, uint32_t seconds) {
+  if (seconds - previousTry > longestPause) longestPause = seconds - previousTry;
+  previousTry = seconds;
+  if (reading == nullptr) {
+    failed++;
+    snprintf(lastFailed, sizeof(lastFailed), " last_n=%lu last_up_s=%lu %s",
+             (unsigned long)tries, (unsigned long)seconds, outcome + strlen("failed "));
+    return;
+  }
+  if (tries - failed == 1) lowest = highest = *reading;
+  lowest.temperature = fmin(lowest.temperature, reading->temperature);
+  lowest.humidity = fmin(lowest.humidity, reading->humidity);
+  lowest.pressure = fmin(lowest.pressure, reading->pressure);
+  highest.temperature = fmax(highest.temperature, reading->temperature);
+  highest.humidity = fmax(highest.humidity, reading->humidity);
+  highest.pressure = fmax(highest.pressure, reading->pressure);
+}
+
+// The CRC-32 that zlib computes.
+uint32_t checkValue(const char *text) {
+  uint32_t crc = 0xFFFFFFFF;
+  for (; *text != '\0'; text++) {
+    crc ^= static_cast<uint8_t>(*text);
+    for (int bit = 0; bit < 8; bit++) crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320 : crc >> 1;
+  }
+  return ~crc;
+}
+
+// One such line stands for every try since the start, so it ends in a check
+// value, and a line that was damaged on its way is not used.
+void printCount(uint32_t seconds) {
+  char ends[128] = "no_reading";
+  if (tries > failed) {
+    snprintf(ends, sizeof(ends), "temperature_c=%.2f..%.2f humidity_pct=%.2f..%.2f pressure_hpa=%.2f..%.2f",
+             lowest.temperature, highest.temperature, lowest.humidity, highest.humidity,
+             lowest.pressure / 100.0, highest.pressure / 100.0);
+  }
+  char line[512];
+  snprintf(line, sizeof(line),
+           "OBC-SINCE-START v1 project=env-monitor-modules board=adafruit-qtpy-esp32s3 elf=%s boot=%08lx "
+           "n=%lu up_s=%lu failed=%lu%s longest_pause_s=%lu %s",
+           elf, (unsigned long)boot, (unsigned long)tries, (unsigned long)seconds,
+           (unsigned long)failed, lastFailed, (unsigned long)longestPause, ends);
+  Serial.printf("%s crc=%08lx\n", line, (unsigned long)checkValue(line));
+}
+
 void setup() {
   Serial.begin(115200);
   const uint8_t *hash = esp_app_get_description()->app_elf_sha256;
@@ -124,6 +179,7 @@ void setup() {
 void loop() {
   struct bme280_data data = {};
   char outcome[96];
+  bool reading = false;
 
   tries++;
   if (!Wire1.begin()) {
@@ -140,14 +196,17 @@ void loop() {
     if (at76 != BME280_OK) {
       snprintf(outcome, sizeof(outcome), "failed at_0x77=%d at_0x76=%d", at77, at76);
     } else {
+      reading = true;
       snprintf(outcome, sizeof(outcome), "sensor=0x%02x temperature_c=%.2f humidity_pct=%.2f pressure_hpa=%.2f",
                address, data.temperature, data.humidity, data.pressure / 100.0);
     }
   }
 
-  // The whole line in one call. In two, a lost piece could join two tries into one.
+  // Each line in one call. In two, a lost piece could join two tries into one.
   const uint32_t seconds = esp_timer_get_time() / 1000000;
   Serial.printf("OBC-READING v1 project=env-monitor-modules board=adafruit-qtpy-esp32s3 elf=%s boot=%08lx n=%lu up_s=%lu %s\n",
                 elf, (unsigned long)boot, (unsigned long)tries, (unsigned long)seconds, outcome);
+  addToCount(reading ? &data : nullptr, outcome, seconds);
+  printCount(seconds);
   delay(PAUSE_MS);
 }

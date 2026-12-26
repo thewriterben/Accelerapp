@@ -16,7 +16,7 @@ from accelerapp.cli import main
 from accelerapp.firmware.inputs import InputRefused, read_elf, read_program
 
 from .test_firmware_bus_scan_result import sha256
-from .test_firmware_readings import capture, line
+from .test_firmware_readings import capture, line, minute
 
 
 def make_build(elf, content=b" of a build", rest=b"\xff" * 40):
@@ -33,10 +33,11 @@ def elf(tmp_path):
     return tmp_path / "sketch.ino.elf"
 
 
-def run(elf, *options, between=(), save="readings.json"):
+def run(elf, *options, between=(), save="readings.json", log_text=None):
     build = sha256(elf.read_bytes())
     log = elf.with_name("serial-1-qtpy.log")
-    log.write_text(capture(line(1, elf=build), *between, line(2, elf=build)), encoding="utf-8")
+    text = log_text or capture(line(1, elf=build), *between, line(2, elf=build))
+    log.write_text(text, encoding="utf-8")
     given = ["readings-check", str(log), "--elf", str(elf), "--save", str(elf.with_name(save))]
     return CliRunner().invoke(main, [*given, *options])
 
@@ -76,6 +77,20 @@ class TestSave:
             }
             for key, path in files.items()
         }
+
+    def test_hours_make_it_a_result_of_another_kind(self, elf):
+        """A reader that knows only an ordinary result must not take a day for one."""
+        text = capture(*minute(361, elf=sha256(elf.read_bytes())))
+        kept = {}
+        for name, hours in {"day.json": ["--hours", "1"], "minute.json": []}.items():
+            assert run(elf, *hours, save=name, log_text=text).exit_code == 0
+            kept[name] = json.loads(elf.with_name(name).read_bytes())
+        assert [one["format"] for one in kept.values()] == [
+            *("accelerapp-soak-result/1", "accelerapp-readings-result/1"),
+        ]
+        day, minutes = (one["result"] for one in kept.values())
+        assert (day["hours"], day["since_start"]["seconds"]) == (1, 3650)
+        assert set(day) - set(minutes) == {"hours", "since_start"}
 
     def test_the_reference_is_printed_as_text(self, elf):
         result = run(elf)

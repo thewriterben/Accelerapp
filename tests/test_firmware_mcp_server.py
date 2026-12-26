@@ -33,6 +33,7 @@ from accelerapp.firmware.mcp_server import (
     TOOLS,
     WORK_FOLDER,
 )
+from accelerapp.firmware.readings import MAX_CAPTURE, MAX_HOURS
 
 from .test_firmware_board_lookup import entry, record
 from .test_firmware_build_run import bench  # noqa: F401 (a fixture)
@@ -51,7 +52,7 @@ from .test_firmware_build_run import (
 )
 from .test_firmware_bus_scan import DISPLAY, MANIFEST, PREVIEW, SENSOR, scan
 from .test_firmware_bus_scan_result import RECORD_ID, RECORD_SHA256, sha256
-from .test_firmware_readings import capture, line
+from .test_firmware_readings import capture, line, minute
 from .test_firmware_readings_result import make_build
 
 #: The real one, which the ``bench`` fixture puts a stand-in for.
@@ -391,11 +392,14 @@ def test_what_each_tool_says_it_changes_and_that_none_takes_a_path():
         "firmware_build": ["board_id", "project_id"],
         "bus_scan_build": ["board_id"],
         "bus_scan_check": ["log", "project_id"],
-        "readings_check": ["board_id", "humidity", "log", "pressure", "project_id", "temperature"],
+        "readings_check": [
+            *("board_id", "hours", "humidity", "log", "pressure", "project_id"),
+            "temperature",
+        ],
         "bus_scan_flash_command": ["board_id", "port"],
         "project_flash_command": ["board_id", "bus_scan_log", "port", "project_id"],
     }
-    optional = {"board_id", "temperature", "humidity", "pressure"}
+    optional = {"board_id", "hours", "temperature", "humidity", "pressure"}
     for name, tool in tools.items():
         schema = tool["inputSchema"]
         left_out = set(schema["properties"]) - set(schema["required"])
@@ -411,13 +415,14 @@ def test_what_each_tool_says_it_changes_and_that_none_takes_a_path():
     json.dumps(tools)
 
 
-def test_a_range_is_two_numbers_and_every_other_argument_is_text():
+def test_the_ranges_and_the_hours_are_numbers_and_every_other_argument_is_text():
     two = {"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2}
+    numbers = {name: two for name in ("temperature", "humidity", "pressure")}
+    numbers["hours"] = {"type": "integer", "minimum": 1, "maximum": MAX_HOURS}
     for tool in TOOLS:
         for name, argument in tool.properties.items():
             told = {key: value for key, value in argument.items() if key != "description"}
-            is_range = name in ("temperature", "humidity", "pressure")
-            assert told == (two if is_range else {"type": "string"}), name
+            assert told == numbers.get(name, {"type": "string"}), name
 
 
 class TestPlans:
@@ -717,9 +722,41 @@ class TestReadings:
         assert f"does not hold the SHA-256 of {elf.name}" in text
 
     def test_a_log_that_is_too_long(self, place, elf):
-        error, text = self.ask(place, place.log("\n" * 4_000_001))
+        error, text = self.ask(place, place.log("\n" * (MAX_CAPTURE + 1)))
         assert error
-        assert text == "cannot be judged: capture: is longer than 4000000 characters"
+        assert text == "cannot be judged: capture: is longer than 10000000 characters"
+
+    def test_a_day_is_judged_and_kept_under_a_name_of_its_own(self, place, elf):
+        log = place.log(capture(*minute(elf=sha256(elf.read_bytes()))))
+        error, text = self.ask(place, log, hours=24)
+        result = json.loads(text)
+        assert not error and result["passed"] is True and result["next_steps"] == []
+        assert result["hours"] == 24 and result["since_start"]["tries"] == 8646
+        assert result["build_record_reference"]["id"].startswith("check-results/soak-")
+        saved = ["--save", str(place.base / "kept.json")]
+        given = ["--elf", str(elf), "--hours", "24", *saved]
+        CliRunner().invoke(cli, ["readings-check", str(place.logs / LOG), *given])
+        kept = kept_by(place, result)
+        assert kept == (place.base / "kept.json").read_bytes()
+        assert json.loads(kept)["format"] == "accelerapp-soak-result/1"
+        # The same log without the hours is an ordinary check, in a file of its own.
+        ordinary = json.loads(self.ask(place, log)[1])
+        assert ordinary["passed"] is True and "since_start" not in ordinary
+        assert ordinary["build_record_reference"]["id"].startswith("check-results/readings-")
+
+    def test_hours_that_are_not_over(self, place, elf):
+        log = place.log(capture(*minute(elf=sha256(elf.read_bytes()))))
+        error, text = self.ask(place, log, hours=25)
+        result = json.loads(text)
+        assert not error and result["passed"] is False
+        assert "24 h 0 min since its start, and 25 hour(s)" in result["problems"][0]
+        (steps,) = [one["steps"] for one in result["next_steps"]]
+        assert steps[0]["try"].startswith("Leave the board running")
+
+    @pytest.mark.parametrize("hours", [0, MAX_HOURS + 1, 24.5, "24", True, [24]])
+    def test_hours_that_cannot_be_asked_for(self, place, elf, hours):
+        error, text = self.ask(place, self.log(place, elf), hours=hours)
+        assert error and "hours" in text
 
     def test_a_long_log_is_read_to_its_end(self, place, elf):
         printed = "\n" * 2_000_000 + readings_of(elf)

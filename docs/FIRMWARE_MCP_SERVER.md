@@ -45,7 +45,7 @@ one works without it. A tool that needs one that is not set says which.
 | `firmware_build` | `project_id`, `board_id` | What `accelerapp firmware-build --parts` prints, after it has built |
 | `bus_scan_build` | `board_id` | What `accelerapp bus-scan-build` prints, after it has built |
 | `bus_scan_check` | `project_id`, `log` | What `accelerapp bus-scan-check --json` prints, for a preview made at the call, and a reference to the kept result |
-| `readings_check` | `project_id`, `log`, `board_id`, `temperature`, `humidity`, `pressure` | What `accelerapp readings-check --json` prints, with `--elf` for the project's last build, and a reference to the kept result. The board's name in the log is under `board`, which the command calls `board_id` |
+| `readings_check` | `project_id`, `log`, `board_id`, `hours`, `temperature`, `humidity`, `pressure` | What `accelerapp readings-check --json` prints, with `--elf` for the project's last build, and a reference to the kept result. With `hours`, the board's own count since its start is judged too (`READINGS_CHECK.md`, "A whole day"). The board's name in the log is under `board`, which the command calls `board_id` |
 | `bus_scan_flash_command` | `board_id`, `port` | The upload call of the last `bus-scan-build` |
 | `project_flash_command` | `project_id`, `port`, `bus_scan_log`, `board_id` | The upload call of the project's last `firmware-build` |
 
@@ -105,12 +105,13 @@ the `refs` of Oh-Ben-Claw's `build_record_append` take:
   `.bin` file beside the build's ELF file, as the command's `--save` does. It judges no
   log when that file is missing or was not made from the ELF file.
 - **Its name** has the check, the number in the log's name, and the first 12 characters
-  of the file's own SHA-256. The name of the port is left out: a port may be called
-  `token`, and the build record refuses an id with that word in it.
+  of the file's own SHA-256. A check of readings with `hours` is called `soak` there.
+  The name of the port is left out: a port may be called `token`, and the build record
+  refuses an id with that word in it.
 - **The same log again** gives the same file, on any day, while everything else that
   goes into the result is as it was: the project's file, OpenBuildCore's preview, the
-  build, the ranges and this package's version. The file is then left as it is. Any
-  other result gets a file of its own.
+  build, the ranges, the hours and this package's version. The file is then left as it
+  is. Any other result gets a file of its own.
 - **The server never changes or deletes a kept file.** If a file of that name holds
   something else, such as one that was changed by hand, the answer is an error with the
   file's name. Move that file away and ask again.

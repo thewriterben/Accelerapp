@@ -38,7 +38,7 @@ from .firmware.inputs import (
 )
 from .firmware.kept_result import ResultNotSaved, check_new_file, save_result
 from .firmware.readings import MAX_CAPTURE as MAX_READINGS_CAPTURE
-from .firmware.readings import ReadingsRefused, check_readings
+from .firmware.readings import MAX_HOURS, ReadingsRefused, check_readings
 
 
 @click.group()
@@ -485,6 +485,15 @@ class _Judgement(click.Command):
             raise click.UsageError("interrupted")
 
 
+def _echo_quantities(quantities):
+    for quantity in quantities:
+        if quantity.lowest is not None:
+            click.echo(
+                f"{quantity.name}: {quantity.lowest:.2f} to {quantity.highest:.2f} "
+                f"{quantity.unit}"
+            )
+
+
 def _echo_steps(to_try):
     """Print what to try for a check's problems, each step with the pages it rests on."""
     for entry in next_steps(to_try):
@@ -594,6 +603,12 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
 @click.option("--temperature", type=(float, float), metavar="LOW HIGH", help="Expected, in C")
 @click.option("--humidity", type=(float, float), metavar="LOW HIGH", help="Expected, in %")
 @click.option("--pressure", type=(float, float), metavar="LOW HIGH", help="Expected, in hPa")
+@click.option(
+    "--hours",
+    type=click.IntRange(1, MAX_HOURS),
+    help="Also judge the board's own count: it has to have run this long since its start, "
+    "with every try giving a reading",
+)
 @click.option("--json", "as_json", is_flag=True, help="Print the result as JSON")
 @click.option(
     "--save",
@@ -601,7 +616,7 @@ def bus_scan_check(capture, manifest, preview, as_json, save):
     help="Keep the result, passed or failed, in this new .json file, for a build record. "
     "Needs --elf, with the build's .bin file beside it",
 )
-def readings_check(capture, elf, temperature, humidity, pressure, as_json, save):
+def readings_check(capture, elf, temperature, humidity, pressure, hours, as_json, save):
     """
     Check the readings a sensor sketch printed.
 
@@ -613,6 +628,10 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json, save)
     Judges the last run in the capture: the lines of the last start that printed
     any. A reading at an end of what the sensor can report fails, whatever range you
     give. A range you give is checked as well, and both its ends are inside it.
+
+    With --hours it also judges what the board counted since its start, so nobody has
+    to watch it: let it run that long, then capture about a minute. One try without a
+    reading since the start fails it.
 
     Ends with 0 when the check passes and 1 when it fails. Ends with 2 when it
     cannot be judged, when a file cannot be read, when the result cannot be saved,
@@ -638,7 +657,7 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json, save)
     except InputRefused as refused:
         raise click.UsageError(str(refused))
     try:
-        result = check_readings(text, expected, built and built["sha256"])
+        result = check_readings(text, expected, built and built["sha256"], hours)
     except ReadingsRefused as refused:
         raise click.UsageError(f"cannot be judged: {refused}")
     output, reference = result.as_dict(), None
@@ -660,12 +679,14 @@ def readings_check(capture, elf, temperature, humidity, pressure, as_json, save)
                 f"{result.readings} readings over {result.seconds} seconds, "
                 f"{result.failed} failed, {result.missing} missing"
             )
-        for quantity in result.quantities:
-            if quantity.lowest is not None:
-                click.echo(
-                    f"{quantity.name}: {quantity.lowest:.2f} to {quantity.highest:.2f} "
-                    f"{quantity.unit}"
-                )
+        _echo_quantities(result.quantities)
+        if result.since_start is not None:
+            counted = result.since_start
+            click.echo(
+                f"since the board's start: {counted.tries} tries over {counted.seconds} seconds, "
+                f"{counted.failed} failed, at most {counted.longest_pause} seconds between two"
+            )
+            _echo_quantities(counted.quantities)
         for problem in result.problems:
             click.echo(f"problem: {problem}")
         for note in result.notes:
