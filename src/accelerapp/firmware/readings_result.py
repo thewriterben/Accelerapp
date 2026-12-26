@@ -18,6 +18,11 @@ from .readings import ReadingsResult
 #: Changes when a key is added, removed or given another meaning.
 FORMAT = "accelerapp-readings-result/1"
 
+#: The same for a check of many hours by the board's own count, whose result also has
+#: `hours` and `since_start`. It has a name of its own, so that nothing takes one for the
+#: other.
+SOAK_FORMAT = "accelerapp-soak-result/1"
+
 
 def result_bytes(
     result: ReadingsResult,
@@ -36,4 +41,5 @@ def result_bytes(
         version: this package's version.
     """
     judged = {"capture": judged_file(*capture), "elf": elf, "program": program}
-    return document_bytes(FORMAT, version, judged, result.as_dict())
+    name = FORMAT if result.hours is None else SOAK_FORMAT
+    return document_bytes(name, version, judged, result.as_dict())

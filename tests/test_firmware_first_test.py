@@ -28,7 +28,7 @@ from accelerapp.firmware.mcp_server import TOOLS
 from accelerapp.firmware.readings import check_readings
 
 from .test_firmware_bus_scan import DISPLAY, FIXTURES, SENSOR, check, scan
-from .test_firmware_readings import ELF, OTHER_ELF, capture, line
+from .test_firmware_readings import ELF, OTHER_ELF, capture, line, minute
 
 DOCUMENT = Path(__file__).parents[1] / "docs" / "FIRST_TEST.md"
 
@@ -172,7 +172,11 @@ READINGS = [
     (capture(failed(-4, -2), line(2, outcome="failed bus=off")), {}, ["bus-not-started"]),
     (capture(line(t="85.00")), {}, ["at-an-end"]),
     (capture(line()), {"expected": {"temperature": (30, 40)}}, ["outside-range"]),
+    (capture(line()), {"hours": 1}, ["no-count"]),
+    (capture(*minute(1)), {"hours": 1}, ["too-short"]),
+    (capture(*minute(pause=61)), {"hours": 24}, ["stood-still"]),
     (capture(line()), {}, []),
+    (capture(*minute()), {"hours": 24}, []),
 ]
 
 
@@ -301,6 +305,9 @@ HEADINGS = {
     "The sensor did not get ready": "sensor-not-ready",
     "A reading at an end of what the sensor can report": "at-an-end",
     "A reading outside the range given": "outside-range",
+    "No count since the start": "no-count",
+    "The board did not run long enough": "too-short",
+    "Too long between two tries": "stood-still",
 }
 
 
