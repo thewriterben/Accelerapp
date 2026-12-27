@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - The scan check takes the build's alternate part
+
+- `accelerapp bus-scan-check` judges a preview that OpenBuildCore made with `--swap`:
+  the part under the swapped ref is the alternate, the result's first note says so,
+  and the result has a key `swap` with `ref`, `from` and `to`. Before, a preview with
+  the alternate on the bus could not be judged. A result judged without a swap is what
+  it was, and a kept result is still `accelerapp-bus-scan-result/1`.
+- The server's `bus_scan_check` and `project_flash_command` take `swap`, written
+  `REF=ALTERNATE`, and pass it to OpenBuildCore's preview. A preview of another swap
+  than the one asked for is refused.
+- A swapped board is refused: another board needs a firmware plan of its own.
+  `readings_check` takes no swap, since it reads no preview and no record of a part
+  that can be swapped
+  (`docs/BUS_SCAN.md`, "A build with an alternate part"). No board has run a scan with
+  an alternate fitted.
+
 ### Added - A day of readings, by the board's own count
 
 - The sketch of `env-monitor-modules` prints a second line with every try: how many

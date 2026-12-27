@@ -18,7 +18,7 @@ the grammar is counted, never shown.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from .first_test import Findings
@@ -99,6 +99,21 @@ class PartResult:
 
 
 @dataclass(frozen=True)
+class Swap:
+    """The one alternate part a preview was made with (OpenBuildCore's ``--swap``)."""
+
+    ref: str
+    #: The part the manifest lists under ``ref``.
+    listed: str
+    #: The alternate that was fitted in its place.
+    fitted: str
+
+    def as_dict(self) -> Dict[str, str]:
+        """The swap under the names OpenBuildCore's preview gives it."""
+        return {"ref": self.ref, "from": self.listed, "to": self.fitted}
+
+
+@dataclass(frozen=True)
 class BusScanResult:
     """The outcome of a check. ``problems`` is empty exactly when it passed."""
 
@@ -111,13 +126,16 @@ class BusScanResult:
     #: The kind and the text of each problem, and of a silent optional part. The module
     #: `first_test` has the steps for them. Not in `as_dict`, so not in a saved result.
     to_try: Tuple[Tuple[str, str], ...] = ()
+    #: The swap the preview was made with. ``None`` when the parts are the listed ones.
+    swap: Optional[Swap] = None
 
     @property
     def passed(self) -> bool:
         return not self.problems
 
     def as_dict(self) -> Dict[str, Any]:
-        """The result as plain data, ready for JSON."""
+        """The result as plain data, ready for JSON. It has ``swap`` only after a swap."""
+        swapped = {} if self.swap is None else {"swap": self.swap.as_dict()}
         return {
             "project_id": self.project_id,
             "passed": self.passed,
@@ -135,6 +153,7 @@ class BusScanResult:
             "extra": list(self.extra),
             "problems": list(self.problems),
             "notes": list(self.notes),
+            **swapped,
         }
 
 
@@ -300,8 +319,46 @@ def _is_address(value: Any) -> bool:
     return type(value) is int and FIRST_ADDRESS <= value <= LAST_ADDRESS
 
 
+def swap_argument(text: Any) -> Tuple[str, str]:
+    """The ref and the alternate of a swap written as OpenBuildCore's ``--swap`` takes it."""
+    ref, equals, alternate = text.partition("=") if isinstance(text, str) else ("", "", "")
+    if not equals or _REF.fullmatch(ref) is None or _PART_ID.fullmatch(alternate) is None:
+        raise BusScanRefused(
+            "swap", "is not REF=ALTERNATE, such as U2=electronic/sparkfun-15440-bme280-qwiic"
+        )
+    return ref, alternate
+
+
+def _swap_of(manifest: Mapping[str, Any], preview: Mapping[str, Any]) -> Optional[Swap]:
+    """The swap a preview was made with, checked against the manifest. ``None`` without one."""
+    if preview.get("swap") is None:
+        return None
+    block = _mapping("preview", preview["swap"], "swap")
+    ref = _shaped("preview", block.get("ref"), _REF, "ref")
+    if block.get("from") is None:
+        # OpenBuildCore names no listed part in the block of a swap it refused.
+        raise BusScanRefused("preview", "is of a swap that OpenBuildCore refused")
+    listed = _shaped("preview", block.get("from"), _PART_ID, "part id")
+    fitted = _shaped("preview", block.get("to"), _PART_ID, "part id")
+    bom = _bom_of(manifest)
+    if ref not in bom:
+        raise BusScanRefused("preview", f"swaps {ref}, which is not in the manifest's bom")
+    if bom[ref][0] != listed:
+        raise BusScanRefused("preview", f"swaps another part as {ref} than the manifest lists")
+    if listed.startswith("boards/") or fitted.startswith("boards/"):
+        raise BusScanRefused(
+            "preview",
+            f"swaps the board {ref}. The scan's pins and the built program are the listed "
+            "board's, so another board needs a firmware plan of its own",
+        )
+    return Swap(ref, listed, fitted)
+
+
 def _expected_part(
-    module: Any, bom: Mapping[str, Tuple[str, bool, Any]], clock_nets: List[str]
+    module: Any,
+    bom: Mapping[str, Tuple[str, bool, Any]],
+    clock_nets: List[str],
+    swap: Optional[Swap] = None,
 ) -> PartResult:
     """One module of the preview's bus, not yet looked for."""
     entry = _mapping("preview", module, "a module of the bus")
@@ -309,7 +366,10 @@ def _expected_part(
     part_id = _shaped("preview", entry.get("part_id"), _PART_ID, "part id")
     if ref not in bom:
         raise BusScanRefused("preview", f"{ref} is not in the manifest's bill of materials")
-    if bom[ref][0] != part_id:
+    if swap is not None and swap.ref == ref:
+        if swap.fitted != part_id:
+            raise BusScanRefused("preview", f"has another part as {ref} than its swap names")
+    elif bom[ref][0] != part_id:
         raise BusScanRefused("preview", f"has another part as {ref} than the manifest does")
     if type(bom[ref][2]) is not int or bom[ref][2] != 1:
         raise BusScanRefused(
@@ -339,7 +399,7 @@ def _expected_part(
 
 
 def _expected_parts(
-    manifest: Mapping[str, Any], preview: Mapping[str, Any], scan: Scan
+    manifest: Mapping[str, Any], preview: Mapping[str, Any], scan: Scan, swap: Optional[Swap]
 ) -> List[PartResult]:
     """The parts the project puts on the bus this scan was made on."""
     bom = _bom_of(manifest)
@@ -374,7 +434,7 @@ def _expected_parts(
                 "preview", f"could not read the pins of {ref}, which is wired to this bus"
             )
     parts = [
-        _expected_part(module, bom, clock_nets)
+        _expected_part(module, bom, clock_nets, swap)
         for module in _listed("preview", buses[0].get("modules"), "a bus's modules")
     ]
     for index, first in enumerate(parts):
@@ -430,6 +490,11 @@ def check_bus_scan(
     address, a part on another of its own addresses, and an optional part that
     did not answer.
 
+    A preview made with ``--swap`` says so in its ``swap`` block. The part under
+    that ref is then the alternate, with the alternate's addresses, and the
+    result names the swap. A swapped board is refused (Benji's choice of
+    2026-12-26).
+
     Raises :class:`BusScanRefused` when the inputs do not allow a judgement.
     """
     manifest = _mapping("manifest", manifest, "the manifest")
@@ -437,7 +502,22 @@ def check_bus_scan(
     project_id = _shaped("manifest", manifest.get("id"), _PROJECT_ID, "project id")
     if preview.get("project") != project_id:
         raise BusScanRefused("preview", f"is not a preview of {project_id}")
+    swap = _swap_of(manifest, preview)
+    result = _judged(capture, manifest, preview, project_id, swap)
+    if swap is None:
+        return result
+    note = f"Judged with {swap.fitted} as {swap.ref}, in place of the listed {swap.listed}."
+    return replace(result, swap=swap, notes=(note, *result.notes))
 
+
+def _judged(
+    capture: str,
+    manifest: Mapping[str, Any],
+    preview: Mapping[str, Any],
+    project_id: str,
+    swap: Optional[Swap],
+) -> BusScanResult:
+    """The result of :func:`check_bus_scan`, before it names the swap."""
     scans, damaged = read_scans(capture)
     findings = Findings()
     if damaged:
@@ -452,7 +532,7 @@ def check_bus_scan(
         return BusScanResult(project_id, (), (), *findings.outcome())
 
     scan = scans[-1]
-    expected = _expected_parts(manifest, preview, scan)
+    expected = _expected_parts(manifest, preview, scan, swap)
     if any(_outcome_of(other) != _outcome_of(scan) for other in scans[:-1]):
         findings.note(
             "Earlier scans in the capture gave a different answer; the last one was used. "

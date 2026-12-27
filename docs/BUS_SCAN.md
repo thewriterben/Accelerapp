@@ -179,7 +179,8 @@ too.
 | An error at any address, or the bus did not start | Fail |
 | There is no whole scan in the capture | Fail |
 
-The three notes are Benji's choices of 2026-12-21.
+The three notes are Benji's choices of 2026-12-21. A build with an alternate part has
+one more, which comes first ("A build with an alternate part" below).
 
 What to try when a scan fails is in `FIRST_TEST.md`. The command prints those steps
 after the notes, or gives them as `next_steps` with `--json`. An optional part that did
@@ -189,8 +190,9 @@ not answer gets them too, marked as only for a part that is fitted (Benji's choi
 It cannot be judged when:
 
 - the scan's board is not in the manifest, or is there twice;
-- the preview is of another project, or has another part under the same `ref`
-  (as after `--swap`);
+- the preview is of another project, or has another part under a `ref` than the
+  manifest lists and no `swap` block that names it ("A build with an alternate part"
+  below);
 - the manifest does not wire both of the scanned pins;
 - the preview does not show a part's clock pin on the scanned clock net;
 - the preview records no I2C buses, or not exactly one on the scanned data net;
@@ -202,6 +204,33 @@ It cannot be judged when:
 - the capture is over 1,000,000 characters;
 - a value the check needs from the manifest or preview is missing or is not in
   the form OpenBuildCore's schema gives it.
+
+### A build with an alternate part
+
+OpenBuildCore's `plan_build.py --swap REF=ALTERNATE` previews the project with one
+part replaced by an alternate, when it allows that swap, and says so in the preview's
+`swap` block. `bus-scan-check` judges such a preview as the build that was made:
+
+- the part under that `ref` is the alternate, with the addresses the preview gives
+  for it, and every other part is the one the manifest lists;
+- the result has a first note, `Judged with ALTERNATE as REF, in place of the listed
+  PART.`, and a key `swap` with `ref`, `from` and `to`. `--save` keeps both. A result
+  judged without a swap has no such key and is what it was, so the format's name is
+  still `accelerapp-bus-scan-result/1`;
+- it cannot be judged when the block names a `ref` that is not in the manifest's bom,
+  another part as the listed one than the manifest has under that `ref`, or another
+  alternate than the preview's bus shows; nor when the block is of a swap that
+  OpenBuildCore refused;
+- a swapped board is refused: the scanned pins and the built program are the listed
+  board's, so another board needs a firmware plan of its own.
+
+Whether the alternate is one the project allows is OpenBuildCore's to say, not this
+check's. The added key and the refused board are Benji's choices of 2026-12-26. No
+board has run a scan with an alternate fitted.
+
+`readings-check` takes no swap: it reads no preview and no part record, only what the
+built program printed, the build's files and the ranges (`READINGS_CHECK.md`).
+Oh-Ben-Claw's build record keeps the swap a build was opened with.
 
 ### A part on the board itself
 

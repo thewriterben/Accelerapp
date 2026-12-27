@@ -47,7 +47,13 @@ from .build_run import (
     checked_flash_command,
     checked_project_flash_command,
 )
-from .bus_scan import MAX_CAPTURE, BusScanRefused, BusScanResult, check_bus_scan
+from .bus_scan import (
+    MAX_CAPTURE,
+    BusScanRefused,
+    BusScanResult,
+    check_bus_scan,
+    swap_argument,
+)
 from .first_test import if_it_fails, next_steps
 from .inputs import InputRefused, look_up_board, read_capture, read_elf, read_program
 from .kept_result import ResultNotSaved, save_once
@@ -171,8 +177,14 @@ def _why_no_preview(run: "subprocess.CompletedProcess[bytes]") -> str:
     return (written.splitlines() or ["it does not say why"])[-1][:1000]
 
 
-def _preview(project: _Project, day: date) -> Tuple[bytes, Any]:
-    """OpenBuildCore's preview of a project for a day, as bytes and as what they say."""
+def _preview(
+    project: _Project, day: date, swap: Optional[Tuple[str, str]] = None
+) -> Tuple[bytes, Any]:
+    """OpenBuildCore's preview of a project for a day, as bytes and as what they say.
+
+    ``swap`` is the ref and the alternate of the one part that was fitted in place of
+    the listed one. OpenBuildCore decides whether that is a swap the project allows.
+    """
     checkout = _path(OPENBUILDCORE)
     options = {
         # These two are about prices and shops, which nothing here reads. The day is in
@@ -186,6 +198,9 @@ def _preview(project: _Project, day: date) -> Tuple[bytes, Any]:
     command += [str(checkout / "scripts" / "plan_build.py"), project.id, "--json"]
     for option in options.items():
         command += option
+    if swap is not None:
+        # One word with its option, so that no value is read as an option of its own.
+        command.append("--swap=" + "=".join(swap))
     try:
         run = subprocess.run(
             command,
@@ -211,12 +226,19 @@ def _preview(project: _Project, day: date) -> Tuple[bytes, Any]:
         raise InputRefused(f"OpenBuildCore's preview is not JSON: {error}")
 
 
-def _judge_scan(project: _Project, log: _Log) -> Tuple[BusScanResult, List[Tuple[str, bytes]]]:
+def _judge_scan(
+    project: _Project, log: _Log, swap: Optional[str] = None
+) -> Tuple[BusScanResult, List[Tuple[str, bytes]]]:
     """The result, and what was judged: the name and the bytes of each input."""
+    asked = None if swap is None else swap_argument(swap)
     data, text = read_capture(log.path, MAX_CAPTURE)
     # Not today, so that the same log has the same result on any day.
-    output, preview = _preview(project, log.saved.date())
+    output, preview = _preview(project, log.saved.date(), asked)
     result = check_bus_scan(text, project.document, preview)
+    # What was judged is the preview. It has to be of the build that was asked about.
+    judged_with = None if result.swap is None else (result.swap.ref, result.swap.fitted)
+    if judged_with != asked:
+        raise InputRefused("OpenBuildCore's preview is not of the swap that was asked for")
     judged = [(log.path.name, data), (project.path.name, project.data), ("preview.json", output)]
     return result, judged
 
@@ -274,9 +296,9 @@ def bus_scan_build(board_id: str) -> Dict[str, Any]:
     return _built(build_bus_scan, board_id, _setting(WORK_FOLDER))
 
 
-def bus_scan_check(project_id: str, log: str) -> Dict[str, Any]:
+def bus_scan_check(project_id: str, log: str, swap: Optional[str] = None) -> Dict[str, Any]:
     scan = _log(log)
-    result, judged = _judge_scan(_project(project_id), scan)
+    result, judged = _judge_scan(_project(project_id), scan, swap)
     kept = bus_scan_result.result_bytes(result, *judged, version=__version__)
     reference = _keep("bus-scan", scan, kept)
     return {
@@ -324,11 +346,15 @@ def bus_scan_flash_command(board_id: str, port: str) -> Dict[str, Any]:
 
 
 def project_flash_command(
-    project_id: str, port: str, bus_scan_log: str, board_id: Optional[str] = None
+    project_id: str,
+    port: str,
+    bus_scan_log: str,
+    board_id: Optional[str] = None,
+    swap: Optional[str] = None,
 ) -> Dict[str, Any]:
     project, scan = _project(project_id), _log(bus_scan_log)
     plan, lookup = _plan(project, board_id)
-    result, judged = _judge_scan(project, scan)
+    result, judged = _judge_scan(project, scan, swap)
     if not result.passed:
         raise InputRefused("the bus scan did not pass: " + "; ".join(result.problems))
     kept = bus_scan_result.result_bytes(result, *judged, version=__version__)
@@ -341,6 +367,12 @@ _ARGUMENTS: Dict[str, Dict[str, Any]] = {
     "project_id": {
         "type": "string",
         "description": "The project's id in OpenBuildCore, such as env-monitor-modules",
+    },
+    "swap": {
+        "type": "string",
+        "description": "The alternate part this build was made with, as REF=ALTERNATE, such "
+        "as U2=electronic/sparkfun-15440-bme280-qwiic: the same words OpenBuildCore's tools "
+        "took. Leave it out when every part is the listed one. A swapped board is refused",
     },
     "board_id": {
         "type": "string",
@@ -461,8 +493,10 @@ TOOLS = (
         "cannot be judged",
         "Whether every part a project needs answered in a log of the bus scan sketch. The "
         "project is taken as it is now. The wiring is not: it may have changed since "
-        "`log_saved`." + _THREE_ANSWERS + _NEXT + _KEPT,
+        "`log_saved`. With `swap`, the part under that ref is judged as the alternate, and "
+        "the answer and the kept result name the swap." + _THREE_ANSWERS + _NEXT + _KEPT,
         ["project_id", "log"],
+        ["swap"],
         adds=True,
     ),
     _tool(
@@ -495,11 +529,12 @@ TOOLS = (
         "The command that uploads the last build of a project, for a person to run. It has one "
         "quoted argument per line. Uploads nothing. Refused when bus_scan_log does not pass "
         "bus_scan_check, when there is no build, or when a file of it has changed since. If the "
-        "wiring has changed since `log_saved`, ask for a new scan first: this cannot see that."
+        "wiring has changed since `log_saved`, ask for a new scan first: this cannot see that. "
+        "Give the `swap` that bus_scan_check was given for this build, if it was given one."
         + _IF_IT_FAILS
         + _WHICH_BOARD,
         ["project_id", "port", "bus_scan_log"],
-        ["board_id"],
+        ["board_id", "swap"],
     ),
 )
 

@@ -50,7 +50,16 @@ from .test_firmware_build_run import (
     firmware,
     plan_moved,
 )
-from .test_firmware_bus_scan import DISPLAY, MANIFEST, PREVIEW, SENSOR, scan
+from .test_firmware_bus_scan import (
+    ADAFRUIT,
+    DISPLAY,
+    MANIFEST,
+    PREVIEW,
+    SENSOR,
+    SPARKFUN,
+    scan,
+    swapped,
+)
 from .test_firmware_bus_scan_result import RECORD_ID, RECORD_SHA256, sha256
 from .test_firmware_readings import capture, line, minute
 from .test_firmware_readings_result import make_build
@@ -391,19 +400,20 @@ def test_what_each_tool_says_it_changes_and_that_none_takes_a_path():
         "bus_scan_plan": ["board_id"],
         "firmware_build": ["board_id", "project_id"],
         "bus_scan_build": ["board_id"],
-        "bus_scan_check": ["log", "project_id"],
+        "bus_scan_check": ["log", "project_id", "swap"],
         "readings_check": [
             *("board_id", "hours", "humidity", "log", "pressure", "project_id"),
             "temperature",
         ],
         "bus_scan_flash_command": ["board_id", "port"],
-        "project_flash_command": ["board_id", "bus_scan_log", "port", "project_id"],
+        "project_flash_command": ["board_id", "bus_scan_log", "port", "project_id", "swap"],
     }
-    optional = {"board_id", "hours", "temperature", "humidity", "pressure"}
+    optional = {"board_id", "hours", "temperature", "humidity", "pressure", "swap"}
     for name, tool in tools.items():
         schema = tool["inputSchema"]
         left_out = set(schema["properties"]) - set(schema["required"])
-        assert left_out == (set() if "bus_scan" in name else optional & set(schema["properties"]))
+        may = {"swap"} if "bus_scan" in name else optional
+        assert left_out == may & set(schema["properties"])
         hints = {"readOnlyHint": True, "openWorldHint": False}
         if name in BUILDS or name in CHECKS:
             hints.update({"readOnlyHint": False, "destructiveHint": name in BUILDS})
@@ -875,6 +885,26 @@ class TestUploadCalls:
             "project_flash_command", **{**given, "bus_scan_log": place.log(text), **changes}
         )
 
+    def test_a_swap_is_judged_as_bus_scan_check_judged_it(self, place, built, swaps):
+        place.preview.write_text(json.dumps(swapped()), encoding="utf-8")
+        error, text = self.ask(place, scan(SENSOR, DISPLAY), swap="U2 --json")
+        assert error and "swap: is not REF=ALTERNATE" in text
+        assert swaps == []
+        error, text = self.ask(place, scan(SENSOR, DISPLAY))
+        assert (error, text) == (True, f"refused: {NOT_THE_SWAP}")
+        assert swaps == [None]
+        error, text = self.ask(place, scan(SENSOR, DISPLAY), swap=SWAP)
+        assert not error, text
+        assert swaps == [None, ("U2", SPARKFUN)]
+        assert json.loads(text) == json.loads(self.plain(place, built))
+
+    def plain(self, place, built):
+        """What the call answers for the same build with the listed parts."""
+        place.preview.write_text(json.dumps(PREVIEW), encoding="utf-8")
+        error, text = self.ask(place, scan(SENSOR, DISPLAY))
+        assert not error, text
+        return text
+
     def test_the_bus_scans(self, place, built):
         arguments, reference = built.flash()
         answer = place.answered("bus_scan_flash_command", board_id=BOARD, port="COM3")
@@ -1182,3 +1212,72 @@ class TestProcess:
             assert result["isError"] is False
             assert json.loads(result["content"][0]["text"]) == place.answered(tool, **arguments)
         assert len(called) == len(NEEDS)
+
+
+SWAP = f"U2={SPARKFUN}"
+NOT_THE_SWAP = "OpenBuildCore's preview is not of the swap that was asked for"
+
+
+@pytest.fixture
+def swaps(monkeypatch):
+    """The swap each call for OpenBuildCore's preview had, in the order of the calls."""
+    seen, real = [], mcp_server._preview
+
+    def preview(project, day, swap=None):
+        seen.append(swap)
+        return real(project, day, swap)
+
+    monkeypatch.setattr(mcp_server, "_preview", preview)
+    return seen
+
+
+class TestSwap:
+    """The tools that judge a scan against the parts take the build's swap."""
+
+    @pytest.fixture
+    def fitted(self, place):
+        """A log of a passing scan, and OpenBuildCore gives the swapped project's preview."""
+        place.preview.write_text(json.dumps(swapped()), encoding="utf-8")
+        return place.log(scan(SENSOR, DISPLAY))
+
+    def test_openbuildcore_is_asked_in_one_word(self, place):
+        project = mcp_server._project(PROJECT_ID)
+        _, plain = mcp_server._preview(project, DAY)
+        _, preview = mcp_server._preview(project, DAY, ("U2", SPARKFUN))
+        assert preview["called"]["arguments"] == [*plain["called"]["arguments"], f"--swap={SWAP}"]
+
+    def test_the_answer_and_the_kept_result_name_the_swap(self, place, fitted, swaps):
+        answer = place.answered("bus_scan_check", project_id=PROJECT_ID, log=fitted, swap=SWAP)
+        block = {"ref": "U2", "from": ADAFRUIT, "to": SPARKFUN}
+        assert answer["passed"] and answer["swap"] == block
+        assert swaps == [("U2", SPARKFUN)]
+        kept = json.loads((place.records / answer["build_record_reference"]["id"]).read_bytes())
+        assert kept["format"] == "accelerapp-bus-scan-result/1"
+        assert kept["result"]["swap"] == block
+        assert [part["part_id"] for part in kept["result"]["parts"]][0] == SPARKFUN
+        assert kept["result"]["notes"][0].startswith(f"Judged with {SPARKFUN} as U2, ")
+
+    @pytest.mark.parametrize("given", [{}, {"swap": None}])
+    def test_without_a_swap_neither_has_the_word(self, place, swaps, given):
+        log = place.log(scan(SENSOR, DISPLAY))
+        answer = place.answered("bus_scan_check", project_id=PROJECT_ID, log=log, **given)
+        kept = (place.records / answer["build_record_reference"]["id"]).read_bytes()
+        assert "swap" not in answer and b"swap" not in kept
+        assert swaps == [None]
+
+    @pytest.mark.parametrize("asked", [None, f"U3={SPARKFUN}", "U2=electronic/another-part"])
+    def test_a_preview_of_another_build_is_refused(self, place, fitted, asked):
+        given = {} if asked is None else {"swap": asked}
+        text = place.declined("bus_scan_check", project_id=PROJECT_ID, log=fitted, **given)
+        assert text == f"cannot be judged: {NOT_THE_SWAP}"
+
+    def test_a_preview_without_the_swap_is_refused(self, place):
+        log = place.log(scan(SENSOR, DISPLAY))
+        text = place.declined("bus_scan_check", project_id=PROJECT_ID, log=log, swap=SWAP)
+        assert text == f"cannot be judged: {NOT_THE_SWAP}"
+
+    @pytest.mark.parametrize("swap", ["U2", "--json", f"U2={SPARKFUN} --manifest=x", "$(calc)"])
+    def test_a_swap_written_another_way_starts_nothing(self, place, fitted, swap):
+        text = place.declined("bus_scan_check", project_id=PROJECT_ID, log=fitted, swap=swap)
+        assert text.startswith("cannot be judged: swap: is not REF=ALTERNATE")
+        assert place.started == []

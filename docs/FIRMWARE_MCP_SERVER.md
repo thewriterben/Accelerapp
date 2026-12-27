@@ -44,10 +44,10 @@ one works without it. A tool that needs one that is not set says which.
 | `bus_scan_plan` | `board_id` | What `accelerapp bus-scan-plan` prints |
 | `firmware_build` | `project_id`, `board_id` | What `accelerapp firmware-build --parts` prints, after it has built |
 | `bus_scan_build` | `board_id` | What `accelerapp bus-scan-build` prints, after it has built |
-| `bus_scan_check` | `project_id`, `log` | What `accelerapp bus-scan-check --json` prints, for a preview made at the call, and a reference to the kept result |
+| `bus_scan_check` | `project_id`, `log`, `swap` | What `accelerapp bus-scan-check --json` prints, for a preview made at the call, and a reference to the kept result |
 | `readings_check` | `project_id`, `log`, `board_id`, `hours`, `temperature`, `humidity`, `pressure` | What `accelerapp readings-check --json` prints, with `--elf` for the project's last build, and a reference to the kept result. With `hours`, the board's own count since its start is judged too (`READINGS_CHECK.md`, "A whole day"). The board's name in the log is under `board`, which the command calls `board_id` |
 | `bus_scan_flash_command` | `board_id`, `port` | The upload call of the last `bus-scan-build` |
-| `project_flash_command` | `project_id`, `port`, `bus_scan_log`, `board_id` | The upload call of the project's last `firmware-build` |
+| `project_flash_command` | `project_id`, `port`, `bus_scan_log`, `board_id`, `swap` | The upload call of the project's last `firmware-build` |
 
 - `project_id` is the project's id in OpenBuildCore, such as `env-monitor-modules`.
 - `log` and `bus_scan_log` are what `serial_monitor` gave as `log`, such as
@@ -144,6 +144,28 @@ server's own error output has all of it.
 
 `project_flash_command` cannot know whether the board has been wired differently
 since the log was saved. `log_saved` is in its answer for that reason.
+
+### A build with an alternate part
+
+`bus_scan_check` and `project_flash_command` take `swap`, written `REF=ALTERNATE` as
+OpenBuildCore's tools take it. It is left out when every part is the listed one.
+
+- The server checks its form, a ref and a part id in the manifest schema's form and
+  nothing else, and passes it to `plan_build.py` as one word, `--swap=REF=ALTERNATE`.
+  OpenBuildCore decides whether the project allows the swap. When it does not, the
+  refusal has its one-line reason, not the list under it.
+- The preview that comes back has to be of that swap. A preview of another swap or of
+  none is refused, and so is a preview with a swap when none was asked for.
+- The answer of `bus_scan_check` and its kept result name the swap (`BUS_SCAN.md`, "A
+  build with an alternate part"). A swapped board is refused by the check.
+- `project_flash_command` judges the log again, so give it the `swap` that the check
+  had. Without it the log is judged against the listed parts. Its answer is the upload
+  call, the same with a swap as without one.
+- `readings_check` takes none: it reads no preview, and of the part records only the
+  board's, which a swap does not change.
+
+The server does not read Oh-Ben-Claw's build record, which keeps the swap a build was
+opened with: the caller gives the same words to each tool.
 
 ## Decisions
 
