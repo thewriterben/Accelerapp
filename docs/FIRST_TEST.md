@@ -117,10 +117,10 @@ is fitted. The scan passes without it.
    module. (13)
 5. Unplug the board from USB, and from its battery if it has one. Put another lead
    between the board and the module, then plug the board in and test again. (13, 14)
-6. If you have a multimeter, measure the voltage between the module's power pin (VIN on
-   the BME280 breakout) and its GND pin while the board is plugged in. Let no probe
-   touch two pins at once. On the QT Py's plug-in socket it should be close to 3.3 V.
-   With none, the lead or the socket brings no power. (1, 16)
+6. If you have a multimeter, measure the voltage between the module's power pin (VIN or
+   3V3, as printed on the module) and its GND pin while the board is plugged in. Let no
+   probe touch two pins at once. On the QT Py's plug-in socket it should be close to
+   3.3 V. With none, the lead or the socket brings no power. (1, 16)
 
 ## The readings
 
@@ -232,6 +232,13 @@ a check that asks for hours, such as a day.
 - When an upload stops, another cable comes last. The port was in the list, so the cable
   carries data: that is our own conclusion as well.
 - "Let no probe touch two pins at once" is a precaution of our own, without a source.
+- The module's power pin has two names in its step, VIN and 3V3. VIN is the name on
+  Adafruit's BME280 breakout, as its page of pins shows it (16). 3V3 is the name on
+  SparkFun's BME280 breakout, the alternate that OpenBuildCore's project
+  `env-monitor-modules` lists for the module (a scan can be judged with it: `BUS_SCAN.md`,
+  "A build with an alternate part"). That name comes from the part's record in
+  OpenPartsCore, not from a page in the sources. Adafruit's breakout has a pin 3Vo as well, which that part's
+  record lists as a power output: the step means VIN there.
 - Left out: scanning once more, because the sketch scans again every few seconds and the
   check uses the last whole scan. Left out too: every step for which no source was found,
   such as testing one module at a time.

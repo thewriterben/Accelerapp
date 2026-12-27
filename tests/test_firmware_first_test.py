@@ -61,6 +61,13 @@ class TestTable:
                     measured.add(kind)
         assert measured == {"nothing-printed", "part-silent", "optional-part-silent"}
 
+    @pytest.mark.parametrize("kind", ["part-silent", "optional-part-silent"])
+    def test_the_modules_power_pin_has_the_name_of_either_module(self, kind):
+        """The listed BME280 breakout prints VIN, its alternate prints 3V3."""
+        step = STEPS[kind][-1]
+        assert "the module's power pin (VIN or 3V3, as printed on the module)" in step.text
+        assert "breakout" not in step.text
+
     def test_a_hand_at_the_wiring_has_unplugged_the_board_first(self):
         at_the_wiring = 0
         for step in {step for steps in STEPS.values() for step in steps}:

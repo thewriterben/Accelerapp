@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - The multimeter step for a silent module fits the alternate part
+
+- The last step for a part that did not answer named the module's power pin "VIN on the
+  BME280 breakout". That is the name on Adafruit's breakout only. The step now says
+  "VIN or 3V3, as printed on the module": SparkFun's BME280 breakout, the alternate
+  that OpenBuildCore's project `env-monitor-modules` lists for the module, names that
+  pin 3V3. The step does not take the
+  swap: it has both names every time.
+- `docs/FIRST_TEST.md` says where the second name comes from: the part's record in
+  OpenPartsCore, not a page in the sources. No step was tried on a real board yet.
+
 ### Added - The scan check takes the build's alternate part
 
 - `accelerapp bus-scan-check` judges a preview that OpenBuildCore made with `--swap`:

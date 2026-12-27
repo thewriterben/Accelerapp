@@ -108,10 +108,10 @@ _MEASURE_BOARD = Step(
     (QTPY_PINS, ESPTOOL_HELP, CORE_HELP),
 )
 _MEASURE_MODULE = Step(
-    "If you have a multimeter, measure the voltage between the module's power pin (VIN on the "
-    "BME280 breakout) and its GND pin while the board is plugged in. Let no probe touch two pins "
-    "at once. On the QT Py's plug-in socket it should be close to 3.3 V. With none, the lead or "
-    "the socket brings no power.",
+    "If you have a multimeter, measure the voltage between the module's power pin (VIN or 3V3, "
+    "as printed on the module) and its GND pin while the board is plugged in. Let no probe touch "
+    "two pins at once. On the QT Py's plug-in socket it should be close to 3.3 V. With none, the "
+    "lead or the socket brings no power.",
     (QTPY_PINS, BME280_PINS),
 )
 
