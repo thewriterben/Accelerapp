@@ -21,8 +21,11 @@ from .build_plan import BuildPlanRefused, _shown
 from .bus_scan import BusScanResult
 from .kept_result import document_bytes, judged_file
 
-#: Changes when a key is added, removed or given another meaning. Oh-Ben-Claw's build
-#: record reads this name: for a checked step `bus-scan` it takes no other.
+#: Changes when a key is removed or given another meaning, or when one is added to every
+#: result. `swap` is only in a result judged with an alternate part, and a reader that
+#: does not know it loses nothing it read before (Benji's choice of 2026-12-26).
+#: Oh-Ben-Claw's build record reads this name: for a checked step `bus-scan` it takes no
+#: other.
 FORMAT = "accelerapp-bus-scan-result/1"
 
 

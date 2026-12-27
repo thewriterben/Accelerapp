@@ -27,8 +27,10 @@ from accelerapp.firmware.bus_scan import (
     LAST_ADDRESS,
     MAX_CAPTURE,
     BusScanRefused,
+    Swap,
     check_bus_scan,
     read_scans,
+    swap_argument,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "bus_scan"
@@ -304,6 +306,138 @@ class TestRefuses:
         assert "more than once" in refused("capture", scan(SENSOR), manifest=manifest)
 
 
+ADAFRUIT = "electronic/adafruit-2652-bme280-stemma-qt"
+SPARKFUN = "electronic/sparkfun-15440-bme280-qwiic"
+LEAD = "electronic/lead-jst-sh-1.0-4pin"
+
+
+def swapped(ref="U2", listed=ADAFRUIT, to=SPARKFUN, addresses=None):
+    """The preview OpenBuildCore gives with ``--swap``: the module's part, and the block."""
+
+    def change(preview):
+        for module in bus_of(preview)["modules"]:
+            if module["ref"] == ref:
+                module["part_id"] = to
+                if addresses is not None:
+                    module.update(addresses=addresses, default=addresses[-1])
+        block = {"ref": ref, "from": listed, "to": to, "basis": "the manifest's alternates"}
+        preview["swap"] = {**block, "pins": [], "steps": [], "printed_parts": []}
+
+    return changed(PREVIEW, change)
+
+
+class TestSwap:
+    """A preview made with ``--swap`` is judged as the build that was made."""
+
+    def test_the_result_names_the_fitted_part_and_the_swap(self):
+        result = check(scan(SENSOR, DISPLAY), preview=swapped())
+        assert result.passed
+        data = result.as_dict()
+        assert data["swap"] == {"ref": "U2", "from": ADAFRUIT, "to": SPARKFUN}
+        assert [part["part_id"] for part in data["parts"]] == [
+            SPARKFUN,
+            bus_of(PREVIEW)["modules"][1]["part_id"],
+        ]
+        assert data["notes"] == [
+            f"Judged with {SPARKFUN} as U2, in place of the listed {ADAFRUIT}."
+        ]
+
+    def test_the_swap_is_the_first_note(self):
+        result = check_bus_scan(scan(SENSOR_OTHER, DISPLAY), MANIFEST, swapped())
+        assert result.passed and len(result.notes) == 2
+        assert result.notes[0].startswith(f"Judged with {SPARKFUN} as U2, ")
+
+    def test_without_a_swap_the_result_is_what_it_was(self):
+        data = check(scan(SENSOR, DISPLAY)).as_dict()
+        assert list(data) == ["project_id", "passed", "parts", "extra", "problems", "notes"]
+        assert data["notes"] == []
+        assert check(scan(SENSOR, DISPLAY), preview={**PREVIEW, "swap": None}).as_dict() == data
+
+    def test_the_alternates_addresses_are_the_ones_looked_for(self):
+        preview = swapped(addresses=[0x40, 0x41])
+        there = check(scan(SENSOR, DISPLAY), preview=preview)
+        assert not there.passed and there.extra == (SENSOR,)
+        moved = check(scan(0x41, DISPLAY), preview=preview)
+        assert moved.passed and moved.parts[0].answered == 0x41
+
+    def test_a_capture_with_no_scan_still_names_the_swap(self):
+        result = check("nothing of a scan", preview=swapped())
+        assert not result.passed and result.swap == Swap("U2", ADAFRUIT, SPARKFUN)
+
+    def test_a_swapped_part_that_is_not_on_the_bus(self):
+        result = check(scan(SENSOR, DISPLAY), preview=swapped("W1", LEAD, "electronic/a-lead"))
+        assert result.passed and result.as_dict()["swap"]["ref"] == "W1"
+        assert result.parts == check(scan(SENSOR, DISPLAY)).parts
+
+    @pytest.mark.parametrize(
+        "preview, reason",
+        [
+            # The block and the bus have to agree, and the block and the manifest.
+            (
+                changed(swapped(), lambda p: bus_of(p)["modules"][0].update(part_id=ADAFRUIT)),
+                "has another part as U2 than its swap names",
+            ),
+            (
+                changed(swapped(), lambda p: p.pop("swap")),
+                "has another part as U2 than the manifest does",
+            ),
+            (swapped(listed=SPARKFUN), "swaps another part as U2 than the manifest lists"),
+            (swapped(ref="U9"), "swaps U9, which is not in the manifest's bom"),
+            # A swap OpenBuildCore refused has no ``from``.
+            (swapped(listed=None), "is of a swap that OpenBuildCore refused"),
+            (
+                swapped(listed="electronic/Not A Part"),
+                "holds a part id that is not in the manifest schema's form",
+            ),
+            (
+                swapped(to="electronic/Not A Part"),
+                "holds a part id that is not in the manifest schema's form",
+            ),
+            (swapped(ref="U 2"), "holds a ref that is not in the manifest schema's form"),
+            ({**PREVIEW, "swap": "U2"}, "swap is not an object"),
+        ],
+    )
+    def test_refuses_a_swap_that_does_not_fit(self, preview, reason):
+        assert refused("preview", scan(SENSOR, DISPLAY), preview=preview) == reason
+
+    @pytest.mark.parametrize(
+        "listed, to",
+        [
+            ("boards/adafruit-qtpy-esp32s3", "boards/another-board"),
+            ("boards/adafruit-qtpy-esp32s3", SPARKFUN),
+            (ADAFRUIT, "boards/another-board"),
+        ],
+    )
+    def test_refuses_a_swapped_board(self, listed, to):
+        ref = "U1" if listed.startswith("boards/") else "U2"
+        reason = refused("preview", scan(SENSOR, DISPLAY), preview=swapped(ref, listed, to))
+        assert reason.startswith(f"swaps the board {ref}. ")
+
+    @pytest.mark.parametrize("text", [f"U2={SPARKFUN}", "R_1=boards/a.b-c_d"])
+    def test_a_swap_as_it_is_written(self, text):
+        assert "=".join(swap_argument(text)) == text
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            *(
+                "U2",
+                "U2=",
+                f"={SPARKFUN}",
+                f"U2={SPARKFUN}=x",
+                f"U2={SPARKFUN}\n",
+                f" U2={SPARKFUN}",
+            ),
+            *("--json", "-x=electronic/a", "U2=electronic/A", "U2=other/a", "U2=electronic/a b"),
+            *(None, 5, ["U2", SPARKFUN], *HOSTILE),
+        ],
+    )
+    def test_refuses_a_swap_written_another_way(self, text):
+        with pytest.raises(BusScanRefused) as caught:
+            swap_argument(text)
+        assert caught.value.field == "swap" and "REF=ALTERNATE" in caught.value.reason
+
+
 def sketch_text(name):
     return (SKETCHES / name / f"{name}.ino").read_text(encoding="utf-8")
 
@@ -535,3 +669,29 @@ class TestCommand:
     def test_raw_bytes_from_the_port(self, tmp_path):
         result = self.run(tmp_path, b"\xff\x00\x81\n" + scan(SENSOR).encode())
         assert result.exit_code == 0
+
+    def test_a_preview_made_with_a_swap(self, tmp_path):
+        preview = tmp_path / "preview.json"
+        preview.write_text(json.dumps(swapped()), encoding="utf-8")
+        result = self.run(tmp_path, scan(SENSOR, DISPLAY), preview=preview)
+        assert result.exit_code == 0, result.output
+        assert f"U2 {SPARKFUN}: answered on 0x77\n" in result.output
+        note = f"note: Judged with {SPARKFUN} as U2, in place of the listed {ADAFRUIT}.\n"
+        assert note in result.output
+        saved = tmp_path / "result.json"
+        result = self.run(
+            tmp_path, scan(SENSOR, DISPLAY), "--json", "--save", saved, preview=preview
+        )
+        block = {"ref": "U2", "from": ADAFRUIT, "to": SPARKFUN}
+        assert json.loads(result.output)["swap"] == block
+        kept = json.loads(saved.read_bytes())
+        assert (kept["format"], kept["result"]["swap"]) == ("accelerapp-bus-scan-result/1", block)
+        assert kept["result"]["notes"][0].startswith(f"Judged with {SPARKFUN} as U2, ")
+
+    def test_a_swapped_board_cannot_be_judged(self, tmp_path):
+        preview = tmp_path / "preview.json"
+        board = swapped("U1", "boards/adafruit-qtpy-esp32s3", "boards/another-board")
+        preview.write_text(json.dumps(board), encoding="utf-8")
+        result = self.run(tmp_path, scan(SENSOR, DISPLAY), preview=preview)
+        assert result.exit_code == 2
+        assert "cannot be judged: preview: swaps the board U1." in result.output
